@@ -1,0 +1,5 @@
+include ':capacitor-android'
+project(':capacitor-android').projectDir = new File('../app-source/node_modules/@capacitor/android/capacitor')
+
+include ':capacitor-browser'
+project(':capacitor-browser').projectDir = new File('../app-source/node_modules/@capacitor/browser/android')

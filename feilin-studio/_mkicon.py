@@ -1,0 +1,13 @@
+from PIL import Image
+im = Image.open("assets/img/feilin-app-icon.png").convert("RGBA")
+a = im.getchannel("A").point(lambda v: 255 if v>128 else 0)
+bb = a.getbbox(); print("solid bbox", bb)
+im = im.crop(bb)
+side = max(im.size); pad = int(side*0.04)
+sq = Image.new("RGBA",(side+2*pad, side+2*pad),(0,0,0,0))
+sq.paste(im, ((side+2*pad-im.width)//2,(side+2*pad-im.height)//2), im)
+sq = sq.resize((1024,1024), Image.LANCZOS)
+sq.save("assets/img/feilin-app-icon.png")
+sq.save("assets/img/icon.ico", sizes=[(256,256),(128,128),(64,64),(48,48),(32,32),(16,16)])
+preview = Image.new("RGB",(1024,1024),(243,233,214)); preview.paste(sq,(0,0),sq); preview.save("screenshots/_icon_preview.png")
+print("ok")

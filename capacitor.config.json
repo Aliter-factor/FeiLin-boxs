@@ -1,0 +1,13 @@
+{
+	"appId": "com.tvbox.mobile",
+	"appName": "菲林放映室",
+	"webDir": "feilin-studio/mobile/out",
+	"android": {
+		"allowMixedContent": true
+	},
+	"plugins": {
+		"CapacitorHttp": {
+			"enabled": true
+		}
+	}
+}

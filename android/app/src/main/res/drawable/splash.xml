@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 旧系统（Android 11 及以下）启动页：影院深底 + 居中菲林品牌锁版，按密度/横竖屏取不同尺寸，避免拉伸 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/splash_bg" />
+    <item
+        android:gravity="center"
+        android:drawable="@drawable/splash_logo" />
+</layer-list>

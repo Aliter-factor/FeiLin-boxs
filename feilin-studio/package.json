@@ -1,0 +1,14 @@
+{
+  "name": "feilin-studio",
+  "version": "1.2.28",
+  "private": true,
+  "type": "module",
+  "description": "菲林放映室（FeiLin Picture House）— 渲染层与移动端源码构建脚本",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@electron/asar": "^4.3.4",
+    "esbuild": "^0.28.2"
+  }
+}

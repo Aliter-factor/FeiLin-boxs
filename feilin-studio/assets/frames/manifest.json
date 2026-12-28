@@ -1,0 +1,26 @@
+{
+  "idle": {
+    "frames": 8,
+    "fps": 6
+  },
+  "run": {
+    "frames": 12,
+    "fps": 12
+  },
+  "beat": {
+    "frames": 8,
+    "fps": 8
+  },
+  "nap": {
+    "frames": 8,
+    "fps": 3
+  },
+  "cheer": {
+    "frames": 8,
+    "fps": 8
+  },
+  "look": {
+    "frames": 8,
+    "fps": 5
+  }
+}

@@ -1,0 +1,14 @@
+/* Feilin Picture House — renderer stylesheet entry (bundled by esbuild into assets/app.css) */
+@import './base.css';
+@import './shell.css';
+@import './ui.css';
+@import './pages.css';
+@import './player.css';
+@import './live-library.css';
+@import './settings.css';
+@import './extras.css';
+
+.feilin-canvas {
+  display: block;
+  width: 100%;
+}

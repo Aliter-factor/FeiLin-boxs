@@ -1,0 +1,12 @@
+{
+  "name": "feilin-boxs",
+  "version": "1.2.28",
+  "private": true,
+  "description": "菲林放映室（FeiLin Picture House）桌面端与 Android 端",
+  "license": "MIT",
+  "scripts": {
+    "build:renderer": "node feilin-studio/build.mjs",
+    "build:mobile": "node feilin-studio/build-mobile.mjs",
+    "sync:android": "node scripts/sync-android.mjs"
+  }
+}
