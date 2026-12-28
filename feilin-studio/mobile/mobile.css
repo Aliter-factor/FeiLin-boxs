@@ -2187,17 +2187,6 @@ html[data-mobile='true'][data-fs='true'] .live-overlay {
 /* ============================================================
    锁屏 + 投屏（手机端细化）
    ============================================================ */
-html[data-mobile='true'] .lock-screen-btn {
-  padding: 12px 9px;
-  font-size: 10.5px;
-  border-radius: 18px;
-  min-width: 46px;
-  min-height: 50px;
-  justify-content: center;
-}
-html[data-mobile='true'] .lock-screen-btn.is-left {
-  left: max(8px, env(safe-area-inset-left, 0px));
-}
 html[data-mobile='true'] .player-stage {
   touch-action: none;
 }
@@ -2291,14 +2280,6 @@ html[data-mobile='true'] .cast-item {
 }
 html[data-mobile='true'] .cast-tip {
   padding: 0 16px 16px;
-}
-html[data-mobile='true'][data-fs='true'] .lock-screen-btn {
-  padding: 10px 8px;
-  min-width: 44px;
-  min-height: 46px;
-}
-html[data-mobile='true'][data-fs='true'] .lock-screen-btn.is-left {
-  left: max(8px, env(safe-area-inset-left, 0px));
 }
 html[data-mobile='true'][data-fs='true'] .cast-banner {
   top: 50px;

@@ -181,6 +181,7 @@ export default function Player() {
   const controlsOnRef = useRef(true);
   const drawerRef = useRef(null);
   const lockedRef = useRef(false);
+  const lockedAtRef = useRef(0);
   const lockUiTimerRef = useRef(0);
   const lockTriggerTimerRef = useRef(0);
   const lockGuardRef = useRef(0);
@@ -799,6 +800,7 @@ export default function Player() {
     // 解锁后的短暂防误触窗口内，不允许再次上锁
     if (Date.now() < lockGuardRef.current) return;
     clearTimeout(idleTimerRef.current);
+    lockedAtRef.current = Date.now();
     lockedRef.current = true;
     setLocked(true);
     setMenu(null);
@@ -2382,19 +2384,28 @@ export default function Player() {
         </div>
       )}
 
-      {/* ---------- 左侧悬浮锁：不再放在底部控制栏 ---------- */}
-      {!locked && !lockTriggerSuppressed && controlsOn && phase === 'ready' && (
+      {/* ---------- 左侧悬浮锁：未锁定显示锁图标，锁定后同一按钮切换为解锁图标，1.8 秒后自动淡出，轻点画面重新显示 ---------- */}
+      {phase === 'ready' && (locked || (!lockTriggerSuppressed && controlsOn)) && (
         <button
           type="button"
-          className="player-side-lock"
-          aria-label="锁定画面"
-          title="锁定画面（防误触）"
+          className={cls('player-side-lock', locked && 'is-locked', locked && !lockUiVisible && 'is-hidden')}
+          aria-label={locked ? '解锁画面' : '锁定画面'}
+          aria-hidden={locked && !lockUiVisible}
+          tabIndex={locked && !lockUiVisible ? -1 : 0}
+          title={locked ? '解锁画面' : '锁定画面（防误触）'}
+          data-lock-state={locked ? 'locked' : 'unlocked'}
           onClick={(e) => {
             e.stopPropagation();
-            lockScreen();
+            if (lockedRef.current) {
+              // 上锁后同位置短暂禁止解锁，避免连点刚锁上又立刻解开
+              if (Date.now() - lockedAtRef.current < 450) return;
+              unlockScreen();
+            } else {
+              lockScreen();
+            }
           }}
         >
-          <Icon name="lock" size={18} />
+          <Icon name={locked ? 'lockOpen' : 'lock'} size={18} />
         </button>
       )}
 
@@ -2424,16 +2435,7 @@ export default function Player() {
         </div>
       )}
 
-      {/* ---------- 锁屏：仅左侧一枚紧凑解锁钮，1.8 秒自动淡出，轻点画面重新显示 ---------- */}
-      {locked && (
-        <div className={cls('lock-layer', !lockUiVisible && 'is-hidden')} aria-hidden={!lockUiVisible}>
-          <button type="button" className="lock-screen-btn is-left" onClick={unlockScreen} aria-label="解锁画面" title="点击解锁">
-            <Icon name="lockOpen" size={19} />
-            <span>解锁</span>
-          </button>
-        </div>
-      )}
-
+      
       {/* ---------- 手势调节（亮度 / 音量）：贴边半透明竖向胶囊，不遮画面中心 ---------- */}
       {swipeHud && !locked && (
         <div className={`swipe-hud is-${swipeHud.kind}${swipeHud.muted ? ' is-muted' : ''}`} role="status" aria-live="polite">

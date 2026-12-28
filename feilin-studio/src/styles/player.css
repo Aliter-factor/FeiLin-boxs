@@ -1591,42 +1591,6 @@
 .player.is-locked .player-stage {
   pointer-events: none;
 }
-.lock-screen-btn {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 70;
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  padding: 13px 10px;
-  border-radius: 18px;
-  border: 1px solid rgba(243, 233, 214, 0.16);
-  background: rgba(14, 11, 20, 0.58);
-  color: var(--paper);
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
-  line-height: 1;
-  backdrop-filter: blur(10px);
-  box-shadow: 0 10px 26px -10px rgba(0, 0, 0, 0.7);
-  animation: lock-in 0.22s var(--ease);
-}
-.lock-screen-btn.is-left {
-  left: max(10px, env(safe-area-inset-left, 0px));
-}
-.lock-screen-btn svg {
-  color: var(--accent);
-}
-.lock-screen-btn:hover {
-  background: rgba(14, 11, 20, 0.78);
-}
-@keyframes lock-in {
-  from {
-    opacity: 0;
-    transform: translateY(-50%) scale(0.9);
-  }
-}
 
 /* ---------------- 手势提示（亮度 / 音量）：贴边半透明竖向胶囊 ---------------- */
 .swipe-hud {
@@ -2204,24 +2168,19 @@ html[data-fs='true'] .scrub-preview-sub {
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.65);
-  transition: background 0.18s ease, transform 0.18s ease, color 0.18s ease;
+  transition: background 0.18s ease, transform 0.24s var(--ease), color 0.18s ease, opacity 0.24s ease;
 }
 .player-side-lock:hover {
   background: rgba(14, 11, 20, 0.78);
   color: var(--accent, #e8503a);
   transform: translateY(-50%) scale(1.06);
 }
-.lock-layer {
-  position: absolute;
-  inset: 0;
+.player-side-lock.is-locked {
   z-index: 70;
-  pointer-events: none;
+  color: var(--accent, #f0b429);
+  border-color: rgba(255, 178, 36, 0.38);
 }
-.lock-layer .lock-screen-btn {
-  pointer-events: auto;
-  transition: opacity 0.32s ease, transform 0.32s ease;
-}
-.lock-layer.is-hidden .lock-screen-btn {
+.player-side-lock.is-hidden {
   opacity: 0;
   transform: translateY(-50%) scale(0.84);
   pointer-events: none;
