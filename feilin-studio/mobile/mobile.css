@@ -1257,10 +1257,6 @@ html[data-mobile='true'] .live-stage {
   min-height: 0;
   border-radius: 16px;
 }
-html[data-mobile='true'] .live-bigplay {
-  width: 64px;
-  height: 64px;
-}
 html[data-mobile='true'] .live-overlay {
   padding: 10px 12px 24px;
 }
