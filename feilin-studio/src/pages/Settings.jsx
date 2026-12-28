@@ -18,7 +18,7 @@ import {
   setAutoUpdateCheck,
   setUpdateSource,
 } from '../updater';
-import { startUpdateDownload, useUpdateDownload } from '../updateDownload';
+import { cancelUpdateDownload, startUpdateDownload, useUpdateDownload } from '../updateDownload';
 
 const TABS = [
   { id: 'appearance', label: '外观与角色', icon: 'palette', hint: '主题色、密度与菲林' },
@@ -1143,7 +1143,7 @@ function AboutTab() {
   const [showLog, setShowLog] = useState(false);
 
   // 应用内更新
-  const currentVersion = info?.version || (typeof window !== 'undefined' && window.__FEILIN_APP_VERSION__) || '1.2.33';
+  const currentVersion = info?.version || (typeof window !== 'undefined' && window.__FEILIN_APP_VERSION__) || '1.2.34';
   const [updSource, setUpdSource] = useState(() => getUpdateSource());
   const [updAuto, setUpdAuto] = useState(() => isAutoUpdateCheck());
   const [updChecking, setUpdChecking] = useState(false);
@@ -1207,6 +1207,15 @@ function AboutTab() {
       await startUpdateDownload(updInfo);
     } catch (e) {
       toast((e && e.message) || '启动下载失败', 'error');
+    }
+  };
+
+  const cancelInstall = async () => {
+    try {
+      await cancelUpdateDownload();
+      toast('已取消更新下载', 'info');
+    } catch (e) {
+      toast((e && e.message) || '取消下载失败', 'error');
     }
   };
 
@@ -1390,6 +1399,11 @@ function AboutTab() {
                     : `打开发布页看 v${updInfo.latestVersion}`}
             </button>
           )}
+          {dlActive && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={cancelInstall}>
+              取消下载
+            </button>
+          )}
         </div>
         {updErr && <p className="update-status is-error">检查失败：{updErr}。可换成自定义清单地址或稍后重试。</p>}
         {updInfo && !updInfo.hasUpdate && (
@@ -1421,7 +1435,7 @@ function AboutTab() {
                 <span>
                   {dl.state === 'done'
                     ? '下载完成，正在安装…'
-                    : `下载中 ${dlPct}%${dl.total > 0 ? ` · ${formatBytes(dl.bytes || 0)} / ${formatBytes(dl.total)}` : ''}`}
+                    : `下载中 ${dlPct}%${dl.total > 0 ? ` · ${formatBytes(dl.bytes || 0)} / ${formatBytes(dl.total)}` : ''}${dl.speed > 0 ? ` · ${(dl.speed / 1048576).toFixed(1)} MB/s` : ''}`}
                 </span>
               </div>
             )}
