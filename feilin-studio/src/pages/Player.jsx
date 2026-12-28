@@ -18,6 +18,9 @@ import { IS_LOW_TIER, IS_MID_TIER } from '../deviceProfile';
 import { findOfflineItem, getOfflineItem, getOfflinePlayback, isHlsUrl } from '../offline';
 
 const VOL_KEY = 'feilin:volume';
+// 安卓 WebView 在 <video> 没有 poster 时会强制画一张“灰色大播放键”默认封面，
+// 给一张透明占位图覆盖掉，避免暂停/起播前背景出现超大播放/暂停图标。
+const TRANSPARENT_POSTER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const RATE_KEY = 'feilin:rate';
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const FF_RATE_KEY = 'feilin:ffRate';
@@ -2203,6 +2206,7 @@ export default function Player() {
         <video
           ref={videoRef}
           className="player-video"
+          poster={TRANSPARENT_POSTER}
           playsInline
           preload="auto"
           style={brightness !== 1 ? { filter: `brightness(${brightness.toFixed(3)})` } : undefined}
