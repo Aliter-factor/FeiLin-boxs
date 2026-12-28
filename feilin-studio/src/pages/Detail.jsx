@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api, errorText } from '../api';
 import { Icon } from '../icons';
 import { useApp } from '../store';
@@ -6,6 +7,8 @@ import { navigate, smartBack, useRoute } from '../router';
 import { IS_MOBILE } from '../mobile';
 import { bucketOfTypeName, cls, formatTime, normalizeTitle, plainText, scoreOf } from '../format';
 import { EmptyState, ErrorState, Poster, Spinner } from '../components/ui';
+import { listOfflineItems } from '../offline';
+import { cancelAllDownloadTasks, enqueueEpisodeDownloads, useDownloads } from '../downloads';
 
 function watchHref({ siteKey, vodId, name, pic, lineIndex, epIndex }) {
   const q = new URLSearchParams({ line: String(lineIndex), ep: String(epIndex), name: name || '', pic: pic || '' });
@@ -33,7 +36,27 @@ export default function Detail() {
   const [altsLoading, setAltsLoading] = useState(false);
   const [altsOpen, setAltsOpen] = useState(false);
   const [altsError, setAltsError] = useState('');
+  const [dlOpen, setDlOpen] = useState(false);
+  const [dlSel, setDlSel] = useState(() => new Set());
+  const [offlineItems, setOfflineItems] = useState([]);
   const epGridRef = useRef(null);
+  const { tasks: dlTasks } = useDownloads();
+
+  const loadOfflineItems = useCallback(async () => {
+    try {
+      const items = await listOfflineItems();
+      setOfflineItems(items || []);
+    } catch {
+      setOfflineItems([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadOfflineItems();
+    const onOffline = () => void loadOfflineItems();
+    window.addEventListener('feilin:offline', onOffline);
+    return () => window.removeEventListener('feilin:offline', onOffline);
+  }, [loadOfflineItems]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -78,7 +101,13 @@ export default function Detail() {
     setEpQuery('');
     setAlts(null);
     setAltsOpen(false);
+    setDlOpen(false);
+    setDlSel(new Set());
   }, [siteKey, vodId]);
+
+  useEffect(() => {
+    setDlSel(new Set());
+  }, [lineIndex]);
 
   useEffect(() => {
     // refresh record/fav when library changes
@@ -101,6 +130,82 @@ export default function Detail() {
   const lines = detail?.lines || [];
   const currentLine = lines[lineIndex] || lines[0];
   const episodes = currentLine?.episodes || [];
+
+  // ---------------- 下载（全局队列） ----------------
+  const isDlActiveStatus = (st) => st === 'queued' || st === 'resolving' || st === 'downloading';
+  const vodTasks = dlTasks.filter((t) => t.siteKey === siteKey && String(t.vodId) === String(vodId));
+  const lineTasks = vodTasks.filter((t) => Number(t.lineIndex) === Number(lineIndex));
+  const lineTaskByEp = new Map(lineTasks.map((t) => [Number(t.episodeIndex), t]));
+  const offlineEpSet = new Set(
+    offlineItems
+      .filter(
+        (it) =>
+          it.sourceKey === siteKey &&
+          String(it.detailId || '') === String(vodId) &&
+          (it.lineIndex === undefined || it.lineIndex === null || Number(it.lineIndex) === Number(lineIndex))
+      )
+      .map((it) => Number(it.episodeIndex))
+      .filter((n) => !Number.isNaN(n))
+  );
+  const activeLineTasks = lineTasks.filter((t) => isDlActiveStatus(t.status));
+  const activeVodTasks = vodTasks.filter((t) => isDlActiveStatus(t.status));
+  const errorVodTasks = vodTasks.filter((t) => t.status === 'error');
+  const dlOverall = activeVodTasks.length
+    ? Math.round((activeVodTasks.reduce((sum, t) => sum + (t.status === 'downloading' ? Number(t.percent) || 0 : 0), 0) / activeVodTasks.length) * 100)
+    : 0;
+  const dlCurrentTask =
+    activeVodTasks.find((t) => t.status === 'downloading' || t.status === 'resolving') || activeVodTasks[0] || null;
+  const downloadedCount = new Set([...offlineEpSet, ...lineTasks.filter((t) => t.status === 'done').map((t) => Number(t.episodeIndex))]).size;
+
+  const toggleDlSel = (i) => {
+    setDlSel((prev) => {
+      const next = new Set(prev);
+      if (next.has(i)) next.delete(i);
+      else next.add(i);
+      return next;
+    });
+  };
+
+  const selectAllUndownloaded = () => {
+    const next = new Set();
+    episodes.forEach((ep, i) => {
+      const task = lineTaskByEp.get(i);
+      if (offlineEpSet.has(i) || task?.status === 'done' || isDlActiveStatus(task?.status)) return;
+      next.add(i);
+    });
+    setDlSel(next);
+  };
+
+  const startBatchDownload = () => {
+    const picked = [...dlSel]
+      .sort((a, b) => a - b)
+      .map((i) => episodes[i] && { index: i, name: episodes[i].name, url: episodes[i].url })
+      .filter((ep) => ep && ep.url);
+    if (!picked.length) {
+      toast('先选几集要下载的剧集', 'info');
+      return;
+    }
+    const res = enqueueEpisodeDownloads(
+      {
+        siteKey,
+        siteName: detail.siteName,
+        vodId,
+        title: detail.vod_name,
+        poster: detail.vod_pic,
+        lineIndex,
+        lineName: currentLine?.name || '',
+      },
+      picked
+    );
+    setDlSel(new Set());
+    if (res.added > 0) toast(`已加入下载队列：${res.added} 集${res.skipped ? `，跳过 ${res.skipped} 集` : ''}`, 'success');
+    else toast('所选剧集已在下载或已下载完成', 'info');
+  };
+
+  const stopAllDownloads = () => {
+    const n = cancelAllDownloadTasks();
+    toast(n ? `已取消 ${n} 个下载任务` : '当前没有进行中的下载', 'info');
+  };
 
   const resume = useMemo(() => {
     if (!record) return null;
@@ -315,6 +420,16 @@ export default function Detail() {
             <button type="button" className="btn btn-soft btn-lg" onClick={findAlts}>
               <Icon name="link" size={16} /> 换源
             </button>
+            <button
+              type="button"
+              className={cls('btn btn-soft btn-lg', dlOpen && 'is-active')}
+              onClick={() => setDlOpen((v) => !v)}
+              disabled={!episodes.length}
+              title="选择剧集下载，离线也能看"
+            >
+              <Icon name="download" size={16} /> 下载选集
+              {activeVodTasks.length > 0 && <em className="dl-btn-badge">{activeVodTasks.length}</em>}
+            </button>
             {detail.vod_pic && (
               <button
                 type="button"
@@ -449,6 +564,46 @@ export default function Detail() {
               ))}
             </div>
 
+            {/* 本片下载进度（队列跨页面共享，离开详情页任务也会继续） */}
+            {(activeVodTasks.length > 0 || errorVodTasks.length > 0) && (
+              <div className="dl-progress-card" role="status" aria-live="polite">
+                <div className="dl-progress-head">
+                  <span className="dl-progress-title">
+                    <Icon name="download" size={15} />
+                    {activeVodTasks.length > 0 ? `正在下载 ${activeVodTasks.length} 集` : `有 ${errorVodTasks.length} 集下载失败`}
+                  </span>
+                  <span className="dl-progress-pct">{dlOverall}%</span>
+                </div>
+                <div className="dl-progress-bar" aria-hidden="true">
+                  <i style={{ width: `${Math.max(0, Math.min(100, dlOverall))}%` }} />
+                </div>
+                <div className="dl-progress-sub">
+                  <span className="dl-progress-current">
+                    {dlCurrentTask
+                      ? `${dlCurrentTask.episodeName || '第 ' + (dlCurrentTask.episodeIndex + 1) + ' 集'} · ${
+                          dlCurrentTask.status === 'downloading'
+                            ? `${dlCurrentTask.phase || '下载中'}${dlCurrentTask.detail ? ' ' + dlCurrentTask.detail : ''}`
+                            : dlCurrentTask.status === 'resolving'
+                              ? '解析播放地址'
+                              : '排队中'
+                        }`
+                      : errorVodTasks[0]?.error || '下载失败，可重新选择该集重试'}
+                  </span>
+                  <span className="dl-progress-actions">
+                    {activeVodTasks.length > 0 && (
+                      <button type="button" className="dl-mini-btn" onClick={stopAllDownloads}>
+                        取消全部
+                      </button>
+                    )}
+                    <button type="button" className="dl-mini-btn" onClick={() => navigate('/library?tab=offline')}>
+                      去片库查看
+                    </button>
+                  </span>
+                </div>
+                {downloadedCount > 0 && <span className="dl-progress-finished">本线路已下载 {downloadedCount} 集</span>}
+              </div>
+            )}
+
             {chunks > 1 && !epQuery.trim() && (
               <div className="chunk-tabs">
                 {Array.from({ length: chunks }, (_, c) => (
@@ -463,17 +618,44 @@ export default function Detail() {
               {visibleEps.map((ep) => {
                 const isResume = resume && resume.epIndex === ep.i;
                 const isWatched = record && record.lineIndex === lineIndex && ep.i <= record.epIndex;
+                const epTask = lineTaskByEp.get(ep.i);
+                const epDownloaded = offlineEpSet.has(ep.i) || epTask?.status === 'done';
+                const epDownloading = epTask && isDlActiveStatus(epTask.status);
+                const epFailed = epTask?.status === 'error';
                 return (
                   <button
                     key={ep.i}
                     type="button"
-                    className={cls('ep-btn', isResume && 'is-resume', isWatched && 'is-watched')}
+                    className={cls('ep-btn', isResume && 'is-resume', isWatched && 'is-watched', epDownloaded && 'is-downloaded', epDownloading && 'is-downloading', epFailed && 'is-dl-failed')}
                     onClick={() => goWatch(ep.i)}
-                    title={ep.name}
+                    title={
+                      epDownloaded
+                        ? `${ep.name}（已下载，可离线播放）`
+                        : epDownloading
+                          ? `${ep.name}（下载中 ${Math.round((epTask.percent || 0) * 100)}%）`
+                          : epFailed
+                            ? `${ep.name}（下载失败）`
+                            : ep.name
+                    }
                   >
                     <span>{ep.name}</span>
                     {isResume && <em>看到这</em>}
-                    {isWatched && !isResume && <i className="ep-check"><Icon name="check" size={11} stroke={2.4} /></i>}
+                    {isWatched && !isResume && !epDownloaded && <i className="ep-check"><Icon name="check" size={11} stroke={2.4} /></i>}
+                    {epDownloaded && (
+                      <i className="ep-dl is-done" aria-label="已下载">
+                        <Icon name="download" size={10} stroke={2.4} />
+                      </i>
+                    )}
+                    {!epDownloaded && epDownloading && (
+                      <i className="ep-dl is-active" aria-label="下载中">
+                        {epTask.status === 'downloading'
+                          ? `${Math.max(1, Math.round((epTask.percent || 0) * 100))}%`
+                          : epTask.status === 'resolving'
+                            ? '解析'
+                            : '等待'}
+                      </i>
+                    )}
+                    {!epDownloaded && !epDownloading && epFailed && <i className="ep-dl is-error" aria-label="下载失败">!</i>}
                   </button>
                 );
               })}
@@ -495,6 +677,128 @@ export default function Detail() {
         </button>
       </section>
 
+      {/* ---------- 下载选集面板（挂到 body，避免被页面动画 transform 影响 fixed 定位） ---------- */}
+      {dlOpen && createPortal(
+        <div className="dl-modal-mask" onClick={() => setDlOpen(false)}>
+          <div className="dl-modal" role="dialog" aria-modal="true" aria-label="下载选集" onClick={(e) => e.stopPropagation()}>
+            <div className="dl-modal-head">
+              <div>
+                <h3>
+                  <Icon name="download" size={17} /> 下载选集
+                </h3>
+                <p>
+                  {detail.vod_name}
+                  {currentLine?.name ? ` · ${currentLine.name}` : ''} · 共 {episodes.length} 集
+                  {downloadedCount > 0 ? ` · 已下载 ${downloadedCount} 集` : ''}
+                </p>
+              </div>
+              <button type="button" className="icon-btn" aria-label="关闭下载选集" onClick={() => setDlOpen(false)}>
+                <Icon name="x" size={15} />
+              </button>
+            </div>
+
+            {activeVodTasks.length > 0 && (
+              <div className="dl-modal-progress">
+                <div className="dl-progress-head">
+                  <span className="dl-progress-title">
+                    <Spinner size={14} /> 正在下载 {activeVodTasks.length} 集
+                    {downloadedCount > 0 ? ` · 本线路已完成 ${downloadedCount} 集` : ''}
+                  </span>
+                  <span className="dl-progress-pct">{dlOverall}%</span>
+                </div>
+                <div className="dl-progress-bar" aria-hidden="true">
+                  <i style={{ width: `${Math.max(0, Math.min(100, dlOverall))}%` }} />
+                </div>
+                <div className="dl-progress-sub">
+                  <span className="dl-progress-current">
+                    {dlCurrentTask
+                      ? `${dlCurrentTask.episodeName} · ${dlCurrentTask.status === 'downloading' ? `${dlCurrentTask.phase || '下载中'}${dlCurrentTask.detail ? ' ' + dlCurrentTask.detail : ''}` : dlCurrentTask.status === 'resolving' ? '解析播放地址' : '排队中'}`
+                      : '准备中…'}
+                  </span>
+                  <span className="dl-progress-actions">
+                    <button type="button" className="dl-mini-btn" onClick={stopAllDownloads}>
+                      取消全部
+                    </button>
+                    <button type="button" className="dl-mini-btn" onClick={() => { setDlOpen(false); navigate('/library?tab=offline'); }}>
+                      去片库查看
+                    </button>
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="dl-modal-tools">
+              <span>点选集切换勾选，再次点击取消</span>
+              <div className="dl-modal-tool-btns">
+                <button type="button" className="dl-mini-btn" onClick={selectAllUndownloaded}>
+                  全选未下载
+                </button>
+                <button type="button" className="dl-mini-btn" onClick={() => setDlSel(new Set())} disabled={!dlSel.size}>
+                  清空
+                </button>
+              </div>
+            </div>
+
+            <div className="dl-ep-list">
+              {episodes.length === 0 && <div className="dl-ep-empty">当前线路没有可下载的剧集</div>}
+              {episodes.map((ep, i) => {
+                const task = lineTaskByEp.get(i);
+                const done = offlineEpSet.has(i) || task?.status === 'done';
+                const busy = task && isDlActiveStatus(task.status);
+                const failed = task?.status === 'error';
+                const selected = dlSel.has(i);
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    className={cls('dl-ep-chip', selected && 'is-selected', done && 'is-done', busy && 'is-busy', failed && 'is-failed')}
+                    disabled={done || busy}
+                    onClick={() => toggleDlSel(i)}
+                    title={ep.name}
+                  >
+                    <span className="dl-ep-check">{done ? <Icon name="check" size={11} stroke={2.6} /> : busy ? <Spinner size={11} /> : selected ? <Icon name="check" size={11} stroke={2.6} /> : null}</span>
+                    <span className="dl-ep-name">{ep.name}</span>
+                    <em className="dl-ep-state">
+                      {done
+                        ? '已下载'
+                        : busy
+                          ? task.status === 'downloading'
+                            ? `${Math.max(1, Math.round((task.percent || 0) * 100))}%`
+                            : task.status === 'resolving'
+                              ? '解析中'
+                              : '排队'
+                          : failed
+                            ? '重试'
+                            : selected
+                              ? '已选'
+                              : ''}
+                    </em>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="dl-modal-foot">
+              <span className="dl-modal-count">
+                已选 <strong>{dlSel.size}</strong> 集
+                {episodes.length - dlSel.size > 0 && <em> · 可随时关闭面板，队列会继续下载</em>}
+              </span>
+              <div className="dl-modal-foot-btns">
+                {activeVodTasks.length > 0 && (
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={stopAllDownloads}>
+                    取消全部
+                  </button>
+                )}
+                <button type="button" className="btn btn-primary" onClick={startBatchDownload} disabled={!dlSel.size}>
+                  <Icon name="download" size={15} /> 开始下载（{dlSel.size}）
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
       {IS_MOBILE && (
         <div className="m-detail-bar">
           <button type="button" className="m-detail-play" onClick={primaryPlay} disabled={!lines.length}>
@@ -505,6 +809,16 @@ export default function Detail() {
               <Icon name="clock" size={15} /> 继续 {formatTime(resume.position)}
             </button>
           )}
+          <button
+            type="button"
+            className={cls('m-detail-ico m-detail-dl', (dlOpen || activeVodTasks.length > 0) && 'is-on')}
+            onClick={() => setDlOpen((v) => !v)}
+            aria-label="下载选集"
+            title="下载选集"
+          >
+            <Icon name="download" size={18} />
+            {activeVodTasks.length > 0 && <i className="m-detail-dl-badge">{activeVodTasks.length}</i>}
+          </button>
           <button type="button" className={cls('m-detail-ico', fav && 'is-on')} onClick={toggleFav} aria-label={fav ? '取消收藏' : '收藏'}>
             <Icon name={fav ? 'heartFill' : 'heart'} size={18} />
           </button>
