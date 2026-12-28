@@ -111,7 +111,12 @@ export async function findOfflineItem(query) {
         it.sourceKey === query.sourceKey &&
         String(it.detailId || '') === String(query.detailId || '') &&
         Number(it.episodeIndex) === Number(query.episodeIndex) &&
-        (query.episodeIndex !== undefined && query.episodeIndex !== null)
+        (query.episodeIndex !== undefined && query.episodeIndex !== null) &&
+        (query.lineIndex === undefined ||
+          query.lineIndex === null ||
+          it.lineIndex === undefined ||
+          it.lineIndex === null ||
+          Number(it.lineIndex) === Number(query.lineIndex))
     )
     if (hit) return hit
   }
@@ -390,6 +395,8 @@ export async function downloadOffline(task, onProgress, signal) {
     sourceName: task.sourceName || '',
     sourceKey: (task.meta && task.meta.sourceKey) || '',
     detailId: (task.meta && task.meta.detailId) || '',
+    lineIndex:
+      task.meta && task.meta.lineIndex !== undefined && task.meta.lineIndex !== null ? Number(task.meta.lineIndex) : null,
     episodeIndex: task.meta && task.meta.episodeIndex !== undefined ? Number(task.meta.episodeIndex) : null,
     episodeName: (task.meta && task.meta.episodeName) || '',
     size: result.size || 0,

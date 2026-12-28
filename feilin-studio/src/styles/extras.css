@@ -279,3 +279,575 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* ============================================================
+   下载选集（详情页）+ 片库下载队列
+   ============================================================ */
+.dl-btn-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 99px;
+  background: var(--accent, #ffb224);
+  color: var(--accent-ink, #1b1220);
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+.ep-btn.is-downloaded {
+  border-color: rgba(63, 212, 188, 0.34);
+  color: #8fe6d6;
+}
+.ep-btn.is-downloading {
+  border-color: rgba(255, 178, 36, 0.45);
+}
+.ep-btn.is-dl-failed {
+  border-color: rgba(255, 107, 107, 0.45);
+}
+.ep-dl {
+  position: absolute;
+  top: -6px;
+  right: -5px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-style: normal;
+  line-height: 1;
+  pointer-events: none;
+}
+.ep-dl.is-done {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #2aa797;
+  color: #071b17;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.ep-dl.is-active {
+  padding: 2px 4px;
+  border-radius: 6px;
+  background: var(--accent, #ffb224);
+  color: var(--accent-ink, #1b1220);
+  font-size: 8.5px;
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.ep-dl.is-error {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #ff6b6b;
+  color: #22080a;
+  font-size: 10px;
+  font-weight: 800;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.dl-progress-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0 4px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 178, 36, 0.24);
+  background: rgba(255, 178, 36, 0.07);
+}
+.dl-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.dl-progress-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--paper, #f3e9d6);
+}
+.dl-progress-title svg {
+  color: var(--accent, #ffb224);
+}
+.dl-progress-pct {
+  font-family: var(--font-mono, monospace);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent, #ffb224);
+}
+.dl-progress-bar {
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(243, 233, 214, 0.1);
+  overflow: hidden;
+}
+.dl-progress-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--tomato, #e4572e), var(--accent, #ffb224));
+  transition: width 0.2s ease;
+}
+.dl-progress-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--dim, #877d96);
+}
+.dl-progress-current {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dl-progress-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.dl-progress-finished {
+  font-size: 11px;
+  color: #7fd8cb;
+}
+.dl-mini-btn {
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(243, 233, 214, 0.16);
+  background: rgba(243, 233, 214, 0.04);
+  color: var(--paper-2, #e6d9c2);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
+}
+.dl-mini-btn:hover {
+  background: rgba(243, 233, 214, 0.1);
+  border-color: rgba(243, 233, 214, 0.28);
+}
+.dl-mini-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ---------- 下载选集面板 ---------- */
+.dl-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(5, 3, 10, 0.68);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.dl-modal {
+  width: min(640px, 100%);
+  max-height: min(86vh, 780px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 22px;
+  border: 1px solid rgba(243, 233, 214, 0.14);
+  background: #1a1523;
+  box-shadow: 0 28px 70px -18px rgba(0, 0, 0, 0.8);
+  color: var(--paper, #f3e9d6);
+}
+.dl-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 20px 12px;
+  border-bottom: 1px solid rgba(243, 233, 214, 0.08);
+}
+.dl-modal-head h3 {
+  margin: 0 0 4px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 17px;
+  font-weight: 700;
+}
+.dl-modal-head h3 svg {
+  color: var(--accent, #ffb224);
+}
+.dl-modal-head p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dim, #877d96);
+  line-height: 1.5;
+}
+.dl-modal-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 12px 20px 0;
+  padding: 11px 13px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 178, 36, 0.24);
+  background: rgba(255, 178, 36, 0.07);
+}
+.dl-modal-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 20px 8px;
+  font-size: 11.5px;
+  color: var(--dim, #877d96);
+}
+.dl-modal-tool-btns {
+  display: inline-flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.dl-ep-list {
+  flex: 1 1 auto;
+  min-height: 90px;
+  overflow-y: auto;
+  padding: 6px 20px 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 8px;
+  align-content: start;
+  -webkit-overflow-scrolling: touch;
+}
+.dl-ep-empty {
+  grid-column: 1 / -1;
+  padding: 24px 0;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--dim, #877d96);
+}
+.dl-ep-chip {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-height: 50px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(243, 233, 214, 0.12);
+  background: rgba(243, 233, 214, 0.035);
+  color: var(--paper-2, #e6d9c2);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+.dl-ep-chip:active {
+  transform: scale(0.98);
+}
+.dl-ep-chip:hover:not(:disabled) {
+  border-color: rgba(243, 233, 214, 0.28);
+  background: rgba(243, 233, 214, 0.075);
+}
+.dl-ep-chip.is-selected {
+  border-color: var(--accent, #ffb224);
+  background: rgba(255, 178, 36, 0.16);
+  color: #fff;
+}
+.dl-ep-chip.is-done {
+  border-color: rgba(63, 212, 188, 0.3);
+  background: rgba(63, 212, 188, 0.08);
+  color: #8fe6d6;
+  cursor: default;
+}
+.dl-ep-chip.is-busy {
+  border-color: rgba(255, 178, 36, 0.42);
+  cursor: default;
+}
+.dl-ep-chip.is-failed {
+  border-color: rgba(255, 107, 107, 0.36);
+}
+.dl-ep-chip:disabled {
+  opacity: 0.92;
+}
+.dl-ep-check {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid rgba(243, 233, 214, 0.26);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: transparent;
+}
+.dl-ep-chip.is-selected .dl-ep-check {
+  background: var(--accent, #ffb224);
+  border-color: var(--accent, #ffb224);
+  color: var(--accent-ink, #1b1220);
+}
+.dl-ep-chip.is-done .dl-ep-check {
+  background: #2aa797;
+  border-color: #2aa797;
+  color: #071b17;
+}
+.dl-ep-chip.is-busy .dl-ep-check {
+  border-color: transparent;
+  color: var(--accent, #ffb224);
+}
+.dl-ep-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.dl-ep-state {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--dim, #877d96);
+  min-height: 12px;
+}
+.dl-ep-chip.is-selected .dl-ep-state {
+  color: var(--accent, #ffb224);
+}
+.dl-ep-chip.is-done .dl-ep-state {
+  color: #7fd8cb;
+}
+.dl-ep-chip.is-busy .dl-ep-state {
+  color: var(--accent, #ffb224);
+}
+.dl-ep-chip.is-failed .dl-ep-state {
+  color: #ff8b8b;
+}
+.dl-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid rgba(243, 233, 214, 0.08);
+  background: rgba(12, 9, 18, 0.28);
+}
+.dl-modal-count {
+  font-size: 12px;
+  color: var(--dim, #877d96);
+  line-height: 1.5;
+}
+.dl-modal-count strong {
+  color: var(--accent, #ffb224);
+  font-size: 14px;
+}
+.dl-modal-count em {
+  font-style: normal;
+  font-size: 11px;
+  opacity: 0.8;
+}
+.dl-modal-foot-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* ---------- 片库下载队列卡片 ---------- */
+.dl-lib-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 178, 36, 0.2);
+  background: rgba(255, 178, 36, 0.055);
+}
+.dl-lib-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dl-lib-summary-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--paper-2, #e6d9c2);
+}
+.dl-lib-summary-main svg {
+  color: var(--accent, #ffb224);
+}
+.dl-lib-summary-main strong {
+  color: var(--accent, #ffb224);
+}
+.dl-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dl-task-card {
+  display: flex;
+  gap: 11px;
+  padding: 10px;
+  border-radius: 13px;
+  border: 1px solid rgba(243, 233, 214, 0.1);
+  background: rgba(17, 13, 24, 0.5);
+}
+.dl-task-card.is-error {
+  border-color: rgba(255, 107, 107, 0.26);
+}
+.dl-task-cover {
+  flex: 0 0 auto;
+  width: 54px;
+}
+.dl-task-cover .poster,
+.dl-task-cover > * {
+  border-radius: 9px;
+}
+.dl-task-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.dl-task-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dl-task-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--paper, #f3e9d6);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dl-task-pct {
+  flex-shrink: 0;
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--accent, #ffb224);
+}
+.dl-task-card.is-error .dl-task-pct {
+  color: #ff8b8b;
+}
+.dl-task-meta {
+  font-size: 11px;
+  color: var(--dim, #877d96);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dl-task-bar {
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(243, 233, 214, 0.1);
+  overflow: hidden;
+}
+.dl-task-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--tomato, #e4572e), var(--accent, #ffb224));
+  transition: width 0.2s ease;
+}
+.dl-task-card.is-error .dl-task-bar > i {
+  background: rgba(255, 107, 107, 0.55);
+}
+.dl-task-stage {
+  font-size: 11px;
+  color: var(--dim, #877d96);
+  line-height: 1.4;
+  word-break: break-word;
+}
+.dl-task-card.is-error .dl-task-stage {
+  color: #ff9d9d;
+}
+.dl-task-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 1px;
+}
+html[data-mobile='true'] .m-detail-ico {
+  position: relative;
+}
+html[data-mobile='true'] .m-detail-dl.is-on {
+  color: var(--accent, #ffb224);
+  background: rgba(255, 178, 36, 0.12);
+  border-color: rgba(255, 178, 36, 0.34);
+}
+html[data-mobile='true'] .m-detail-dl-badge {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 99px;
+  background: var(--accent, #ffb224);
+  color: var(--accent-ink, #1b1220);
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+}
+html[data-mobile='true'] .dl-modal-mask {
+  align-items: flex-end;
+  padding: 0;
+}
+html[data-mobile='true'] .dl-modal {
+  width: 100%;
+  max-height: 84vh;
+  border-radius: 20px 20px 0 0;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+html[data-mobile='true'] .dl-modal-head {
+  padding: 16px 16px 10px;
+}
+html[data-mobile='true'] .dl-modal-progress {
+  margin: 10px 16px 0;
+}
+html[data-mobile='true'] .dl-modal-tools {
+  padding: 10px 16px 6px;
+}
+html[data-mobile='true'] .dl-ep-list {
+  padding: 4px 16px 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+html[data-mobile='true'] .dl-ep-chip {
+  padding: 7px 8px;
+  min-height: 48px;
+}
+html[data-mobile='true'] .dl-modal-foot {
+  padding: 10px 16px 14px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
+}
+html[data-mobile='true'] .dl-modal-foot-btns {
+  justify-content: flex-end;
+}
+html[data-mobile='true'] .dl-modal-foot-btns .btn-primary {
+  flex: 1 1 auto;
+}
+html[data-mobile='true'] .dl-lib-queue {
+  padding: 11px 12px;
+}
+/* 选集下载角标贴在按钮右上角，给网格顶部留出空间避免被滚动容器裁剪 */
+.ep-grid {
+  padding-top: 8px;
+}

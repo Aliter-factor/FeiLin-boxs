@@ -6,6 +6,13 @@ import { navigate, useRoute } from '../router';
 import { cls, formatTime, timeAgo } from '../format';
 import { ConfirmButton, EmptyState, ErrorState, Poster, PosterCard, SkeletonGrid } from '../components/ui';
 import { clearAllOffline, deleteOfflineItem, formatOfflineSize, listOfflineItems } from '../offline';
+import {
+  cancelAllDownloadTasks,
+  cancelDownloadTask,
+  forgetDownloadTaskByItemId,
+  retryDownloadTask,
+  useDownloads,
+} from '../downloads';
 
 function progressOf(rec) {
   if (!rec?.duration || !rec?.position) return 0;
@@ -85,12 +92,19 @@ export default function Library() {
   const bumpLibrary = useApp((s) => s.bumpLibrary);
   const libraryVersion = useApp((s) => s.libraryVersion);
 
-  const tab = route.query.tab === 'favorites' ? 'favorites' : route.query.tab === 'offline' ? 'offline' : 'history';
+  const rawTab = route.query.tab;
+  const tab = rawTab === 'favorites' ? 'favorites' : rawTab === 'offline' || rawTab === 'download' ? 'offline' : 'history';
   const [lib, setLib] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [offlineItems, setOfflineItems] = useState([]);
   const [offlineLoading, setOfflineLoading] = useState(true);
+  const { tasks: dlTasks } = useDownloads();
+  const activeDlTasks = dlTasks.filter((t) => t.status === 'queued' || t.status === 'resolving' || t.status === 'downloading');
+  const pendingDlTasks = dlTasks.filter((t) => t.status !== 'done');
+  const activeDlOverall = activeDlTasks.length
+    ? Math.round((activeDlTasks.reduce((sum, t) => sum + (t.status === 'downloading' ? Number(t.percent) || 0 : 0), 0) / activeDlTasks.length) * 100)
+    : 0;
 
   const loadOffline = useCallback(async () => {
     try {
@@ -183,8 +197,9 @@ export default function Library() {
   const removeOffline = async (item) => {
     try {
       await deleteOfflineItem(item.id);
+      forgetDownloadTaskByItemId(item.id);
       setOfflineItems((list) => list.filter((x) => x.id !== item.id));
-      toast('已删除离线缓存', 'success');
+      toast('已删除下载内容', 'success');
     } catch (err) {
       toast('删除失败：' + ((err && err.message) || '未知错误'), 'error');
     }
@@ -192,9 +207,12 @@ export default function Library() {
 
   const clearOffline = async () => {
     try {
+      cancelAllDownloadTasks();
       await clearAllOffline();
+      const before = [...offlineItems];
       setOfflineItems([]);
-      toast('离线缓存已清空', 'success');
+      before.forEach((it) => forgetDownloadTaskByItemId(it.id));
+      toast('已清空全部下载', 'success');
     } catch (err) {
       toast('清空失败：' + ((err && err.message) || '未知错误'), 'error');
     }
@@ -240,8 +258,8 @@ export default function Library() {
               className={cls('lib-tab', tab === 'offline' && 'is-active')}
               onClick={() => setTab('offline')}
             >
-              <Icon name="download" size={15} /> 离线缓存
-              <em>{offlineItems.length}</em>
+              <Icon name="download" size={15} /> 下载
+              <em>{offlineItems.length + activeDlTasks.length}</em>
             </button>
           </div>
         </div>
@@ -285,22 +303,99 @@ export default function Library() {
         </>
       ) : tab === 'offline' ? (
         <>
+          {(pendingDlTasks.length > 0 || activeDlTasks.length > 0) && (
+            <div className="dl-lib-queue">
+              <div className="dl-lib-summary">
+                <div className="dl-lib-summary-main">
+                  <Icon name="download" size={16} />
+                  <span>
+                    {activeDlTasks.length > 0 ? (
+                      <>
+                        正在下载 <strong>{activeDlTasks.length}</strong> 集
+                        {activeDlTasks.length > 1 && <> · 总进度 <strong>{activeDlOverall}%</strong></>}
+                      </>
+                    ) : (
+                      <>有 <strong>{pendingDlTasks.length}</strong> 个下载任务未完成</>
+                    )}
+                  </span>
+                </div>
+                {activeDlTasks.length > 0 && (
+                  <button type="button" className="dl-mini-btn" onClick={() => { cancelAllDownloadTasks(); toast('已取消全部下载任务', 'info'); }}>
+                    取消全部
+                  </button>
+                )}
+              </div>
+              <div className="dl-task-list">
+                {pendingDlTasks.map((task) => {
+                  const pct = task.status === 'downloading' ? Math.max(0, Math.min(100, Math.round((task.percent || 0) * 100))) : 0;
+                  const failed = task.status === 'error';
+                  const stage =
+                    task.status === 'downloading'
+                      ? `${task.phase || '下载中'}${task.detail ? ' · ' + task.detail : ''}`
+                      : task.status === 'resolving'
+                        ? '解析播放地址'
+                        : task.status === 'queued'
+                          ? '排队中'
+                          : failed
+                            ? `下载失败：${task.error || '未知错误'}`
+                            : task.status;
+                  return (
+                    <article className={cls('dl-task-card', failed && 'is-error', task.status === 'downloading' && 'is-downloading')} key={task.key}>
+                      <div className="dl-task-cover">
+                        <Poster vod={{ vod_name: task.title, vod_pic: task.poster }} size="mini" />
+                      </div>
+                      <div className="dl-task-main">
+                        <div className="dl-task-top">
+                          <strong className="dl-task-title" title={task.title}>{task.title}</strong>
+                          <span className="dl-task-pct">{failed ? '失败' : task.status === 'downloading' ? `${pct}%` : task.status === 'queued' ? '排队中' : '解析中'}</span>
+                        </div>
+                        <div className="dl-task-meta">
+                          {task.episodeName || `第 ${task.episodeIndex + 1} 集`}
+                          {task.lineName ? ` · ${task.lineName}` : task.siteName ? ` · ${task.siteName}` : ''}
+                          {task.bytes > 0 ? ` · ${formatOfflineSize(task.bytes)}` : ''}
+                        </div>
+                        <div className="dl-task-bar" aria-hidden="true">
+                          <i style={{ width: `${failed ? 100 : pct || (task.status === 'downloading' ? 2 : 0)}%` }} />
+                        </div>
+                        <div className="dl-task-stage">{stage}</div>
+                        <div className="dl-task-actions">
+                          {failed && (
+                            <button type="button" className="btn btn-primary btn-sm" onClick={() => retryDownloadTask(task.key)}>
+                              <Icon name="refresh" size={13} /> 重试
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => { cancelDownloadTask(task.key); toast(failed ? '已移除失败任务' : '已取消下载', 'info'); }}
+                          >
+                            <Icon name="x" size={13} /> {failed ? '移除' : '取消'}
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {offlineItems.length > 0 && (
             <div className="lib-toolbar">
               <span className="lib-summary">
-                已缓存 <strong>{offlineItems.length}</strong> 集，共占用 <strong>{formatOfflineSize(offlineTotalSize) || '0 B'}</strong>
+                已下载 <strong>{offlineItems.length}</strong> 集，共占用 <strong>{formatOfflineSize(offlineTotalSize) || '0 B'}</strong>
               </span>
-              <ConfirmButton onConfirm={clearOffline} confirmText="再点一次，清空全部离线缓存">
-                <Icon name="trash" size={14} /> 清空离线缓存
+              <ConfirmButton onConfirm={clearOffline} confirmText="再点一次，清空全部下载">
+                <Icon name="trash" size={14} /> 清空下载
               </ConfirmButton>
             </div>
           )}
           {offlineLoading ? (
             <SkeletonGrid count={6} />
-          ) : offlineItems.length === 0 ? (
+          ) : offlineItems.length === 0 && pendingDlTasks.length === 0 ? (
             <EmptyState
-              title="还没有离线缓存"
-              text="在播放页底部点下载按钮缓存当前这一集，缓存好后没有网络也能直接播放。"
+              title="还没有下载内容"
+              text="在影片详情页点「下载选集」，勾选想看的剧集就能批量下载；下载进度会在这里实时显示，下载完成后无网也能直接播放。"
               art="scene"
               actions={
                 <button type="button" className="btn btn-primary" onClick={() => navigate('/browse')}>
@@ -308,7 +403,7 @@ export default function Library() {
                 </button>
               }
             />
-          ) : (
+          ) : offlineItems.length > 0 ? (
             <>
               <div className="offline-grid">
                 {offlineItems.map((item) => (
@@ -347,8 +442,10 @@ export default function Library() {
                   </article>
                 ))}
               </div>
-              <p className="offline-tip">离线缓存保存在本机应用存储中，不占系统相册也不依赖网络；卸载应用或清除应用数据会一并删除。</p>
+              <p className="offline-tip">下载的视频保存在本机应用存储中，不占系统相册也不依赖网络；卸载应用或清除应用数据会一并删除。</p>
             </>
+          ) : (
+            <p className="offline-tip">下载队列正在处理中，完成后会自动出现在这里。</p>
           )}
         </>
       ) : (
