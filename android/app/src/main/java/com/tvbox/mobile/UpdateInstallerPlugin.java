@@ -57,9 +57,9 @@ public class UpdateInstallerPlugin extends Plugin {
 
     private static final int CONNECT_TIMEOUT_MS = 6000;
     private static final int READ_TIMEOUT_MS = 12000;
-    private static final int THREADS = 6;
-    private static final int CHUNK_SIZE = 1024 * 1024;
-    private static final long SLOW_WINDOW_MS = 6000;
+    private static final int THREADS = 8;
+    private static final int CHUNK_SIZE = 512 * 1024;
+    private static final long SLOW_WINDOW_MS = 5000;
     private static final long SLOW_MIN_BYTES = 300 * 1024;
 
     private final Object lock = new Object();
@@ -243,6 +243,33 @@ public class UpdateInstallerPlugin extends Plugin {
         }
     }
 
+    @PluginMethod
+    public void cancel(PluginCall call) {
+        Context ctx = getActivity() != null ? getActivity() : getContext();
+        synchronized (lock) {
+            DownloadJob current = job;
+            job = null;
+            if (current != null) {
+                current.cancel();
+                current.awaitStop(600);
+            }
+            if (filePath != null && !filePath.isEmpty()) {
+                try {
+                    new File(filePath + ".part").delete();
+                    new File(filePath).delete();
+                } catch (Throwable ignored) {
+                    /* ignore */
+                }
+            }
+            state = "idle";
+            error = "";
+            bytes = 0;
+            total = 0;
+            if (ctx != null) saveState(ctx);
+            call.resolve(snapshot());
+        }
+    }
+
     private void launchInstaller(Activity activity, File file) {
         try {
             Uri uri = FileProvider.getUriForFile(activity, activity.getPackageName() + ".fileprovider", file);
@@ -305,6 +332,16 @@ public class UpdateInstallerPlugin extends Plugin {
             cancelled.set(true);
             Thread t = thread;
             if (t != null) t.interrupt();
+        }
+
+        void awaitStop(long ms) {
+            Thread t = thread;
+            if (t == null) return;
+            try {
+                t.join(ms);
+            } catch (InterruptedException ignored) {
+                /* ignore */
+            }
         }
 
         void start() {
