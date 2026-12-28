@@ -15,7 +15,7 @@ import { WindowControls } from '../components/Shell';
 import { Spinner, Toggle, useOutside } from '../components/ui';
 import AiPanel from '../components/AiPanel';
 import { IS_LOW_TIER, IS_MID_TIER } from '../deviceProfile';
-import { downloadOffline, findOfflineItem, formatOfflineSize, getOfflineItem, getOfflinePlayback, isHlsUrl } from '../offline';
+import { findOfflineItem, getOfflineItem, getOfflinePlayback, isHlsUrl } from '../offline';
 
 const VOL_KEY = 'feilin:volume';
 const RATE_KEY = 'feilin:rate';
@@ -119,9 +119,9 @@ export default function Player() {
   // 解锁后短暂隐藏左侧锁按钮：解锁钮与锁按钮位置接近，避免同一次连点/残影抬手立刻又把画面锁上
   const [lockTriggerSuppressed, setLockTriggerSuppressed] = useState(false);
   // 离线缓存：当前播放是否来自离线缓存，以及缓存任务进度
+  // 离线缓存：当前播放是否来自离线缓存（下载入口已迁移到影片详情页）
   const [offlineMeta, setOfflineMeta] = useState(null);
   const [offlineRouteMeta, setOfflineRouteMeta] = useState(null);
-  const [cacheState, setCacheState] = useState(null); // { status:'downloading'|'done'|'error', percent, phase, detail, error? }
   // 手机手势：左半屏上下滑=画面亮度，右半屏上下滑=本片音量。只作用于当前播放，不进系统设置、不落本地存储
   const [brightness, setBrightness] = useState(1); // 0.15 ~ 1.35（1 = 片源原始亮度）
   const [swipeVol, setSwipeVol] = useState(null); // null = 跟随控制栏音量；0~1 = 本次手势临时音量
@@ -186,7 +186,6 @@ export default function Player() {
   const lockTriggerTimerRef = useRef(0);
   const lockGuardRef = useRef(0);
   const offlinePlayRef = useRef(null); // { id, kind, isOffline, release }
-  const cacheAbortRef = useRef(null);
   const isOfflineRouteRef = useRef(isOfflineRoute);
   isOfflineRouteRef.current = isOfflineRoute;
   const castDeviceRef = useRef(null);
@@ -275,7 +274,6 @@ export default function Player() {
     setMediaError('');
     setOfflineRouteMeta(null);
     setOfflineMeta(null);
-    setCacheState(null);
     appliedResumeRef.current = false;
     resumeRef.current = null;
     startedRef.current = false;
@@ -440,7 +438,7 @@ export default function Player() {
       releasePrevOffline();
       try {
         // 先看这一集是否已经缓存到离线片库：有就直接走本地 Blob，无网也能播
-        const cached = await findOfflineItem({ url: cur.url, sourceKey: siteKey, detailId: vodId, episodeIndex: epIndex });
+        const cached = await findOfflineItem({ url: cur.url, sourceKey: siteKey, detailId: vodId, episodeIndex: epIndex, lineIndex });
         if (!alive) return;
         if (cached) {
           try {
@@ -2000,11 +1998,6 @@ export default function Player() {
     clearTimeout(lockUiTimerRef.current);
     clearTimeout(lockTriggerTimerRef.current);
     clearInterval(scrubPollRef.current);
-    try {
-      if (cacheAbortRef.current) cacheAbortRef.current.abort();
-    } catch {
-      /* ignore */
-    }
     stopScrubWatchers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -2159,93 +2152,6 @@ export default function Player() {
     toast(`截屏失败：${fallbackReason || '当前画面无法抓取'}`, 'error');
   }, [toast]);
 
-  // ---------------- 离线缓存（下载） ----------------
-  const cacheActive = cacheState && cacheState.status === 'downloading';
-  const cacheDone = !!(offlineMeta || (cacheState && cacheState.status === 'done'));
-
-  const cancelCache = useCallback(() => {
-    try {
-      if (cacheAbortRef.current) cacheAbortRef.current.abort();
-    } catch {
-      /* ignore */
-    }
-  }, []);
-
-  const startCache = useCallback(async () => {
-    if (cacheActive) {
-      cancelCache();
-      return;
-    }
-    if (cacheDone) {
-      toast('这一集已经缓存，可在「我的片库 → 离线缓存」里管理', 'info');
-      return;
-    }
-    if (!playUrl || phase !== 'ready') {
-      toast('还没换出可播放的地址，稍后再缓存', 'error');
-      return;
-    }
-    if (offlinePlayRef.current?.isOffline) {
-      toast('当前正在播放离线缓存', 'info');
-      return;
-    }
-    const kind = isHlsUrl(playUrl) ? 'hls' : 'mp4';
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    cacheAbortRef.current = controller;
-    setCacheState({ status: 'downloading', percent: 0.01, phase: kind === 'hls' ? '读取播放列表' : '连接视频源', detail: '' });
-    try {
-      const meta = await downloadOffline(
-        {
-          url: playUrl,
-          kind,
-          title: title,
-          poster: poster,
-          sourceName: currentLine?.name || detail?.siteName || '',
-          meta: {
-            sourceKey: siteKey,
-            detailId: vodId,
-            episodeIndex: epIndex,
-            episodeName: epName,
-          },
-        },
-        (p) => {
-          setCacheState({ status: 'downloading', percent: p.percent || 0, phase: p.phase || '缓存中', detail: p.detail || '' });
-        },
-        controller ? controller.signal : undefined
-      );
-      setOfflineMeta(meta);
-      setCacheState({ status: 'done', percent: 1, phase: '完成', detail: formatOfflineSize(meta.size) });
-      toast(`《${title}》已缓存到离线片库`, 'success');
-      try {
-        window.dispatchEvent(new CustomEvent('feilin:offline'));
-      } catch {
-        /* ignore */
-      }
-    } catch (err) {
-      const aborted = err && (err.name === 'AbortError' || /取消/.test(String(err.message || '')));
-      if (aborted) {
-        setCacheState(null);
-        toast('已取消离线缓存', 'info');
-      } else {
-        const msg = (err && err.message) || '缓存失败';
-        setCacheState({ status: 'error', error: msg, percent: 0 });
-        toast(`缓存失败：${msg}`, 'error');
-      }
-    } finally {
-      if (cacheAbortRef.current === controller) cacheAbortRef.current = null;
-    }
-  }, [cacheActive, cacheDone, cancelCache, playUrl, phase, title, poster, currentLine, detail, siteKey, vodId, epIndex, epName, toast]);
-
-  // 切集 / 换片时重置上一集的缓存提示与下载任务
-  useEffect(() => {
-    try {
-      if (cacheAbortRef.current) cacheAbortRef.current.abort();
-    } catch {
-      /* ignore */
-    }
-    cacheAbortRef.current = null;
-    if (!isOfflineRoute) setCacheState(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playUrl]);
   const attempts = resolveInfo?.attempts || [];
 
   const overlayErr = detailErr || (phase === 'error' ? resolveInfo?.error || '解析接口没能换出可播放的地址' : '');
@@ -2409,32 +2315,7 @@ export default function Player() {
         </button>
       )}
 
-      {/* ---------- 离线缓存进度 HUD ---------- */}
-      {cacheState && cacheState.status !== 'done' && (
-        <div className={cls('cache-hud', cacheState.status === 'error' && 'is-error')} role="status" aria-live="polite">
-          <span className="cache-hud-ico">
-            {cacheState.status === 'downloading' ? <Spinner size={14} /> : <Icon name="alert" size={14} />}
-          </span>
-          <div className="cache-hud-copy">
-            <strong>{cacheState.status === 'downloading' ? `缓存中 ${Math.round((cacheState.percent || 0) * 100)}%` : '离线缓存失败'}</strong>
-            <span>
-              {cacheState.status === 'downloading'
-                ? `${cacheState.phase || '下载中'}${cacheState.detail ? ' · ' + cacheState.detail : ''}`
-                : cacheState.error || '请稍后重试'}
-            </span>
-          </div>
-          {cacheState.status === 'downloading' ? (
-            <button type="button" className="cache-hud-btn" onClick={cancelCache}>
-              取消
-            </button>
-          ) : (
-            <button type="button" className="cache-hud-btn" onClick={() => setCacheState(null)}>
-              关闭
-            </button>
-          )}
-        </div>
-      )}
-
+      
       
       {/* ---------- 手势调节（亮度 / 音量）：贴边半透明竖向胶囊，不遮画面中心 ---------- */}
       {swipeHud && !locked && (
@@ -3201,35 +3082,11 @@ export default function Player() {
             >
               <Icon name="cast" size={19} />
             </button>
-            <button type="button" className="pc-btn pc-shot-btn" aria-label="截屏" title="截屏保存到相册" onClick={captureScreenshot}>
-              <Icon name="camera" size={19} />
-            </button>
-            <button
-              type="button"
-              className={cls(
-                'pc-btn pc-cache-btn',
-                cacheDone && 'is-active',
-                cacheActive && 'is-downloading'
-              )}
-              aria-label={cacheActive ? '取消离线缓存' : cacheDone ? '已缓存' : '离线缓存'}
-              title={
-                cacheActive
-                  ? `缓存中 ${Math.round((cacheState.percent || 0) * 100)}%（点击取消）`
-                  : cacheDone
-                    ? '已缓存到离线片库'
-                    : '离线缓存这一集（无网也能看）'
-              }
-              disabled={!playUrl || phase !== 'ready'}
-              onClick={startCache}
-            >
-              {cacheActive ? (
-                <span className="pc-cache-pct">{Math.round((cacheState.percent || 0) * 100)}%</span>
-              ) : (
-                <Icon name={cacheDone ? 'check' : 'download'} size={19} />
-              )}
-            </button>
             <button type="button" className="pc-btn" aria-label={isFs ? '退出全屏' : '全屏'} onClick={toggleFullscreen} title="全屏 (F)">
               <Icon name={isFs ? 'exitFullscreen' : 'fullscreen'} size={19} />
+            </button>
+            <button type="button" className="pc-btn pc-shot-btn" aria-label="截屏" title="截屏保存到相册" onClick={captureScreenshot}>
+              <Icon name="camera" size={19} />
             </button>
           </div>
         </div>
