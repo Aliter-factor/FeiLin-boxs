@@ -35,7 +35,8 @@ cd ../feilin-studio
 npm install
 cd ..
 
-# 2) 构建桌面端渲染层（输出到 app-source/out/renderer）
+# 2) 构建 Electron 主进程与桌面端渲染层（输出到 app-source/out）
+npm run build:main
 npm run build:renderer
 npm run build:mobile
 
