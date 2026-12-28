@@ -1143,7 +1143,7 @@ function AboutTab() {
   const [showLog, setShowLog] = useState(false);
 
   // 应用内更新
-  const currentVersion = info?.version || (typeof window !== 'undefined' && window.__FEILIN_APP_VERSION__) || '1.2.34';
+  const currentVersion = info?.version || (typeof window !== 'undefined' && window.__FEILIN_APP_VERSION__) || '1.2.35';
   const [updSource, setUpdSource] = useState(() => getUpdateSource());
   const [updAuto, setUpdAuto] = useState(() => isAutoUpdateCheck());
   const [updChecking, setUpdChecking] = useState(false);
