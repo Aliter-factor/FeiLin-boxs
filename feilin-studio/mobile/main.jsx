@@ -1,12 +1,12 @@
 // 菲林放映室 · Android 手机版入口
 // 1) 先识别设备性能档位（低配 / 中配 / 高配），再按档位加载后端与渲染层
-// 2) 把后端 services 编译成的移动端桥接挂到 window.api
+// 2) 把原 TVBox 主进程 services 编译成的移动端桥接挂到 window.api
 // 3) 再加载与桌面端完全同一套渲染层（src/main.jsx）
 import '../src/styles/index.css';
 import './mobile.css';
 import { exitFullscreen, isFullscreen } from '../src/fullscreen';
 
-const APP_VERSION = '1.2.28';
+const APP_VERSION = '1.2.29';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 输入法弹出时隐藏底部导航，避免底栏被 WebView 的 adjustResize 顶到键盘上方

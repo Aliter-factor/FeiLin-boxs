@@ -1,6 +1,6 @@
 {
   "name": "feilin-studio",
-  "version": "1.2.28",
+  "version": "1.2.29",
   "private": true,
   "type": "module",
   "description": "菲林放映室（FeiLin Picture House）— 渲染层与移动端源码构建脚本",

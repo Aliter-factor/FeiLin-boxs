@@ -1613,10 +1613,7 @@
   animation: lock-in 0.22s var(--ease);
 }
 .lock-screen-btn.is-left {
-  left: max(14px, env(safe-area-inset-left, 0px));
-}
-.lock-screen-btn.is-right {
-  right: max(14px, env(safe-area-inset-right, 0px));
+  left: max(10px, env(safe-area-inset-left, 0px));
 }
 .lock-screen-btn svg {
   color: var(--accent);

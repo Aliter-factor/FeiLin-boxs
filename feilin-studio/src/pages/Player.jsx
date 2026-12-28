@@ -115,7 +115,9 @@ export default function Player() {
   const [autoNext, setAutoNext] = useState(true);
   // 锁屏（防误触）：锁定后忽略画面点击、鼠标唤醒与快捷键；解锁按钮默认自动淡出，轻点屏幕再显示
   const [locked, setLocked] = useState(false);
-  const [lockUiVisible, setLockUiVisible] = useState(true);
+  const [lockUiVisible, setLockUiVisible] = useState(false);
+  // 解锁后短暂隐藏左侧锁按钮：解锁钮与锁按钮位置接近，避免同一次连点/残影抬手立刻又把画面锁上
+  const [lockTriggerSuppressed, setLockTriggerSuppressed] = useState(false);
   // 离线缓存：当前播放是否来自离线缓存，以及缓存任务进度
   const [offlineMeta, setOfflineMeta] = useState(null);
   const [offlineRouteMeta, setOfflineRouteMeta] = useState(null);
@@ -180,6 +182,8 @@ export default function Player() {
   const drawerRef = useRef(null);
   const lockedRef = useRef(false);
   const lockUiTimerRef = useRef(0);
+  const lockTriggerTimerRef = useRef(0);
+  const lockGuardRef = useRef(0);
   const offlinePlayRef = useRef(null); // { id, kind, isOffline, release }
   const cacheAbortRef = useRef(null);
   const isOfflineRouteRef = useRef(isOfflineRoute);
@@ -788,10 +792,12 @@ export default function Player() {
   const revealLockUi = useCallback(() => {
     setLockUiVisible(true);
     clearTimeout(lockUiTimerRef.current);
-    lockUiTimerRef.current = setTimeout(() => setLockUiVisible(false), 2000);
+    lockUiTimerRef.current = setTimeout(() => setLockUiVisible(false), 1800);
   }, []);
 
   const lockScreen = useCallback(() => {
+    // 解锁后的短暂防误触窗口内，不允许再次上锁
+    if (Date.now() < lockGuardRef.current) return;
     clearTimeout(idleTimerRef.current);
     lockedRef.current = true;
     setLocked(true);
@@ -800,18 +806,35 @@ export default function Player() {
     setControlsOn(false);
     setLockUiVisible(true);
     clearTimeout(lockUiTimerRef.current);
-    // 解锁按钮展示 2.2 秒后自动淡出，不再长期遮挡画面；轻点屏幕可随时重新唤出
-    lockUiTimerRef.current = setTimeout(() => setLockUiVisible(false), 2200);
-    toast('已锁定画面，轻点屏幕显示解锁按钮', 'info');
+    // 解锁按钮只短暂显示 1.8 秒后自动淡出，不再长期遮挡画面；轻点屏幕可随时重新唤出
+    lockUiTimerRef.current = setTimeout(() => setLockUiVisible(false), 1800);
+    toast('已锁定画面，轻点屏幕显示解锁按钮', 'info', 1800);
   }, [toast]);
 
   const unlockScreen = useCallback(() => {
     clearTimeout(lockUiTimerRef.current);
+    clearTimeout(lockTriggerTimerRef.current);
     lockedRef.current = false;
     setLocked(false);
     setLockUiVisible(false);
+    // 默认回到未锁定；同时短时间屏蔽左侧锁按钮，防止解锁这一下又被当成“锁定”点击
+    lockGuardRef.current = Date.now() + 750;
+    suppressClickRef.current = (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()) + 360;
+    setLockTriggerSuppressed(true);
+    lockTriggerTimerRef.current = setTimeout(() => setLockTriggerSuppressed(false), 750);
     wakeControls();
   }, [wakeControls]);
+
+  // 切换影片 / 线路 / 集数时恢复默认未锁定，不把上一集的锁屏状态带到下一集
+  useEffect(() => {
+    clearTimeout(lockUiTimerRef.current);
+    clearTimeout(lockTriggerTimerRef.current);
+    lockGuardRef.current = 0;
+    lockedRef.current = false;
+    setLocked(false);
+    setLockUiVisible(false);
+    setLockTriggerSuppressed(false);
+  }, [siteKey, vodId, lineIndex, epIndex]);
 
   const scanCast = useCallback(async () => {
     const seq = ++castScanSeq.current;
@@ -1973,6 +1996,7 @@ export default function Player() {
     clearTimeout(scrubSeekTimerRef.current);
     clearTimeout(scrubSafetyRef.current);
     clearTimeout(lockUiTimerRef.current);
+    clearTimeout(lockTriggerTimerRef.current);
     clearInterval(scrubPollRef.current);
     try {
       if (cacheAbortRef.current) cacheAbortRef.current.abort();
@@ -1988,7 +2012,7 @@ export default function Player() {
     if (gestureRef.current.active) return;
     if (e.target.closest('button')) return;
     if (lockedRef.current) {
-      // 锁屏时轻点屏幕：唤出左右解锁按钮（2 秒后自动再隐藏），不会误触播放/暂停
+      // 锁屏时轻点屏幕：唤出左侧解锁按钮（1.8 秒后自动再隐藏），不会误触播放/暂停
       revealLockUi();
       return;
     }
@@ -2359,7 +2383,7 @@ export default function Player() {
       )}
 
       {/* ---------- 左侧悬浮锁：不再放在底部控制栏 ---------- */}
-      {!locked && controlsOn && phase === 'ready' && (
+      {!locked && !lockTriggerSuppressed && controlsOn && phase === 'ready' && (
         <button
           type="button"
           className="player-side-lock"
@@ -2400,15 +2424,11 @@ export default function Player() {
         </div>
       )}
 
-      {/* ---------- 锁屏：屏幕左右两侧各一枚解锁钮，默认自动淡出，轻点画面重新显示 ---------- */}
+      {/* ---------- 锁屏：仅左侧一枚紧凑解锁钮，1.8 秒自动淡出，轻点画面重新显示 ---------- */}
       {locked && (
-        <div className={cls('lock-layer', !lockUiVisible && 'is-hidden')}>
+        <div className={cls('lock-layer', !lockUiVisible && 'is-hidden')} aria-hidden={!lockUiVisible}>
           <button type="button" className="lock-screen-btn is-left" onClick={unlockScreen} aria-label="解锁画面" title="点击解锁">
-            <Icon name="lockOpen" size={20} />
-            <span>解锁</span>
-          </button>
-          <button type="button" className="lock-screen-btn is-right" onClick={unlockScreen} aria-label="解锁画面" title="点击解锁">
-            <Icon name="lockOpen" size={20} />
+            <Icon name="lockOpen" size={19} />
             <span>解锁</span>
           </button>
         </div>
