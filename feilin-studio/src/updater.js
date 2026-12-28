@@ -141,19 +141,38 @@ function pickApkAsset(assets) {
   return apks.find((a) => /feilin|tvbox|菲林/i.test(a.name || '')) || apks[0]
 }
 
+// 返回按速度优先排序的候选下载地址：国内镜像在前，GitHub 直连兜底。
+// 原生端会并行分片下载，并在镜像失效或速度过慢时自动切换到下一个地址。
 function mirrorUrls(url) {
   const raw = String(url || '').trim()
   if (!/^https?:\/\//i.test(raw)) return []
-  const out = [raw]
+  const out = []
   try {
     const u = new URL(raw)
-    if (/github\.com$|githubusercontent\.com$|api\.github\.com$/i.test(u.hostname)) {
+    if (/github\.com$|githubusercontent\.com$/i.test(u.hostname)) {
+      out.push('https://gh-proxy.org/' + raw)
+      out.push('https://ghproxy.net/' + raw)
       out.push('https://gh-proxy.com/' + raw)
+      out.push('https://ghfast.top/' + raw)
     }
   } catch (e) {
     /* ignore */
   }
-  return out
+  out.push(raw)
+  return Array.from(new Set(out))
+}
+
+function buildDownloadUrls(apkUrl, extraFallback) {
+  const raw = String(apkUrl || '').trim()
+  if (!/^https?:\/\//i.test(raw)) return []
+  const list = mirrorUrls(raw)
+  const extra = String(extraFallback || '').trim()
+  if (/^https?:\/\//i.test(extra) && !list.includes(extra)) {
+    // 用户自定义清单提供了备用地址：插在镜像之后、直连之前
+    if (list.length > 1) list.splice(list.length - 1, 0, extra)
+    else list.unshift(extra)
+  }
+  return Array.from(new Set(list))
 }
 
 function parseManifest(data) {
@@ -161,10 +180,12 @@ function parseManifest(data) {
   const version = normalizeVersion(data.version || data.tag_name || data.tag || data.name)
   const apkUrl = String(data.apkUrl || data.apk_url || data.apk || data.downloadUrl || data.url || '').trim()
   if (!version || !apkUrl) return null
+  const downloadUrls = buildDownloadUrls(apkUrl, data.fallbackUrl || data.mirrorUrl || '')
   return {
     latestVersion: version,
     apkUrl,
-    fallbackUrl: String(data.fallbackUrl || data.mirrorUrl || '').trim() || mirrorUrls(apkUrl)[1] || '',
+    fallbackUrl: downloadUrls.find((u) => u !== apkUrl) || '',
+    downloadUrls,
     notes: String(data.notes || data.body || data.changelog || '').trim(),
     size: Number(data.size) || 0,
     sha256: String(data.sha256 || '').trim(),
@@ -178,10 +199,12 @@ function parseRelease(data) {
   const asset = pickApkAsset(data.assets)
   if (!version) return null
   const apkUrl = asset ? String(asset.browser_download_url || asset.url || '') : ''
+  const downloadUrls = apkUrl ? buildDownloadUrls(apkUrl, '') : []
   return {
     latestVersion: version,
     apkUrl,
-    fallbackUrl: apkUrl ? mirrorUrls(apkUrl)[1] || '' : '',
+    fallbackUrl: downloadUrls.find((u) => u !== apkUrl) || '',
+    downloadUrls,
     notes: String(data.body || '').trim(),
     size: asset ? Number(asset.size) || 0 : 0,
     sha256: '',
@@ -253,6 +276,7 @@ export async function checkUpdate(currentVersion, opts = {}) {
       notes: parsed.notes || '',
       apkUrl: parsed.apkUrl || '',
       fallbackUrl: parsed.fallbackUrl || '',
+      downloadUrls: parsed.downloadUrls || [],
       size: parsed.size || 0,
       sha256: parsed.sha256 || '',
       htmlUrl: parsed.htmlUrl || '',
@@ -286,7 +310,11 @@ export async function installUpdateNative(info) {
   const u = window.api && window.api.update
   if (!u || !u.install) throw new Error('当前环境不支持应用内安装')
   if (!info || !info.apkUrl) throw new Error('该版本暂未提供 Android 安装包')
-  return u.install(info.apkUrl, { fallbackUrl: info.fallbackUrl, version: info.latestVersion })
+  return u.install(info.apkUrl, {
+    fallbackUrl: info.fallbackUrl,
+    downloadUrls: info.downloadUrls || [],
+    version: info.latestVersion
+  })
 }
 
 export function formatBytes(n) {
