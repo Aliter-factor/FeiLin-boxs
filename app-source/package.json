@@ -1,6 +1,6 @@
 {
   "name": "feilin-picture-house",
-  "version": "1.2.32",
+  "version": "1.2.33",
   "description": "菲林放映室 - 带原创放映员菲林的 Windows 影视聚合播放器",
   "main": "./out/main/index.js",
   "license": "MIT",
