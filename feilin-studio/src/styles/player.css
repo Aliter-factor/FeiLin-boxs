@@ -2151,7 +2151,8 @@ html[data-fs='true'] .scrub-preview-sub {
   flex-shrink: 0;
 }
 /* ---------------- 左侧悬浮锁 / 锁屏自动淡出 / 缓存 HUD / 截屏 ---------------- */
-.player-side-lock {
+.player-side-lock,
+.player-side-shot {
   position: absolute;
   left: max(14px, env(safe-area-inset-left, 0px));
   top: 50%;
@@ -2170,7 +2171,13 @@ html[data-fs='true'] .scrub-preview-sub {
   box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.65);
   transition: background 0.18s ease, transform 0.24s var(--ease), color 0.18s ease, opacity 0.24s ease;
 }
-.player-side-lock:hover {
+.player-side-shot {
+  left: auto;
+  right: max(14px, env(safe-area-inset-right, 0px));
+  z-index: 63;
+}
+.player-side-lock:hover,
+.player-side-shot:hover {
   background: rgba(14, 11, 20, 0.78);
   color: var(--accent, #e8503a);
   transform: translateY(-50%) scale(1.06);
@@ -2270,12 +2277,19 @@ html[data-mobile='true'][data-fs='true'] .cache-hud {
   top: 52px;
   right: 14px;
 }
-html[data-mobile='true'] .player-side-lock {
-  left: max(12px, env(safe-area-inset-left, 0px));
+html[data-mobile='true'] .player-side-lock,
+html[data-mobile='true'] .player-side-shot {
   width: 46px;
   height: 46px;
 }
+html[data-mobile='true'] .player-side-lock {
+  left: max(12px, env(safe-area-inset-left, 0px));
+}
+html[data-mobile='true'] .player-side-shot {
+  right: max(12px, env(safe-area-inset-right, 0px));
+}
 html[data-tier='low'] .player-side-lock,
+html[data-tier='low'] .player-side-shot,
 html[data-tier='low'] .cache-hud {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
