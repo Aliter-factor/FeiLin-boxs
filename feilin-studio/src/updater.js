@@ -10,7 +10,7 @@ const LS_SKIP = 'feilin:update:skip'
 const LS_AUTO = 'feilin:update:auto'
 
 export const DEFAULT_REPO = 'Aliter-factor/FeiLin-boxs'
-const CHECK_TTL = 6 * 60 * 60 * 1000
+const CHECK_TTL = 10 * 60 * 1000
 
 export function isNativeApp() {
   return !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform())
@@ -120,12 +120,25 @@ async function fetchJson(url, timeoutMs = 9000) {
   }
 }
 
+// 主地址与镜像同时请求，谁先成功用谁；避免 GitHub 直连被墙时先白等一个完整超时
+async function fetchJsonFast(urls, timeoutMs = 7000) {
+  const list = Array.from(new Set((urls || []).filter(Boolean)))
+  if (!list.length) throw new Error('没有可用的更新地址')
+  if (list.length === 1) return fetchJson(list[0], timeoutMs)
+  try {
+    return await Promise.any(list.map((u) => fetchJson(u, timeoutMs)))
+  } catch (err) {
+    const errors = (err && err.errors) || []
+    throw errors[0] || err || new Error('检查更新失败')
+  }
+}
+
 function pickApkAsset(assets) {
   if (!Array.isArray(assets)) return null
   const apks = assets.filter((a) => a && /\.apk(\?|$)/i.test(String(a.name || a.browser_download_url || '')))
   if (!apks.length) return null
-  // 优先文件名带 feilin / 菲林的安装包
-  return apks.find((a) => /feilin|菲林/i.test(a.name || '')) || apks[0]
+  // 优先文件名带 feilin / tvbox 的安装包
+  return apks.find((a) => /feilin|tvbox|菲林/i.test(a.name || '')) || apks[0]
 }
 
 function mirrorUrls(url) {
@@ -205,28 +218,22 @@ export async function checkUpdate(currentVersion, opts = {}) {
     let parsed = null
     if (/^https?:\/\//i.test(source)) {
       let lastErr = null
-      for (const url of mirrorUrls(source)) {
-        try {
-          const data = await fetchJson(url)
-          parsed = parseManifest(data)
-          if (parsed) break
-          lastErr = new Error('更新清单缺少 version 或 apkUrl')
-        } catch (e) {
-          lastErr = e
-        }
+      try {
+        const data = await fetchJsonFast(mirrorUrls(source))
+        parsed = parseManifest(data)
+        if (!parsed) lastErr = new Error('更新清单缺少 version 或 apkUrl')
+      } catch (e) {
+        lastErr = e
       }
       if (!parsed) throw lastErr || new Error('读取更新清单失败')
     } else {
       const repo = source.replace(/^\/+|\/+$/g, '')
       let lastErr = null
       let release = null
-      for (const url of mirrorUrls(`https://api.github.com/repos/${repo}/releases/latest`)) {
-        try {
-          release = await fetchJson(url)
-          break
-        } catch (e) {
-          lastErr = e
-        }
+      try {
+        release = await fetchJsonFast(mirrorUrls(`https://api.github.com/repos/${repo}/releases/latest`))
+      } catch (e) {
+        lastErr = e
       }
       if (!release) throw lastErr || new Error('检查更新失败')
       if (release.message && /not found/i.test(String(release.message))) {
@@ -263,7 +270,12 @@ export async function checkUpdate(currentVersion, opts = {}) {
   }
 
   try {
-    localStorage.setItem(LS_LAST, JSON.stringify({ at: Date.now(), source, currentVersion: version, data: result, error: result.error || '' }))
+    // 只缓存成功结果；失败结果不落缓存，避免一次断网导致 6 小时都不再提示更新
+    if (result.ok) {
+      localStorage.setItem(LS_LAST, JSON.stringify({ at: Date.now(), source, currentVersion: version, data: result, error: '' }))
+    } else {
+      localStorage.removeItem(LS_LAST)
+    }
   } catch (e) {
     /* ignore */
   }
