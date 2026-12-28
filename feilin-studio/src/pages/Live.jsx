@@ -389,16 +389,6 @@ export default function Live() {
                   </button>
                 </div>
               )}
-              {channel && status === 'playing' && !playing && (
-                <button
-                  type="button"
-                  className="live-bigplay"
-                  aria-label="播放"
-                  onClick={() => videoRef.current?.play().catch(() => {})}
-                >
-                  <Icon name="play" size={30} />
-                </button>
-              )}
               {channel && (
                 <div className={cls('live-overlay', !tagOn && 'is-hidden')}>
                   <div className="live-overlay-name">
