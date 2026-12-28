@@ -9,11 +9,11 @@ import {
   checkUpdate,
   formatBytes,
   getSkippedVersion,
-  installUpdateNative,
   isAutoUpdateCheck,
   isNativeApp,
   skipVersion,
 } from '../updater';
+import { getUpdateDownloadState, startUpdateDownload, useUpdateDownload } from '../updateDownload';
 
 const NAV = [
   { group: '发现', items: [
@@ -68,43 +68,93 @@ function UpdateBanner() {
   const info = useApp((s) => s.info);
   const toast = useApp((s) => s.toast);
   const [upd, setUpd] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [dl, setDl] = useState(null);
-  const pollRef = useRef(null);
+  const dl = useUpdateDownload();
+  const doneToastRef = useRef('');
+  const errToastRef = useRef('');
 
   useEffect(() => {
     if (!info?.version || !isAutoUpdateCheck()) return;
     let alive = true;
-    const timer = setTimeout(async () => {
+    let timer = 0;
+    let running = false;
+    let attempts = 0;
+    let lastOkAt = 0;
+
+    const run = async (force) => {
+      if (!alive || running) return;
+      running = true;
+      attempts += 1;
       try {
-        const res = await checkUpdate(info.version);
+        const res = await checkUpdate(info.version, { force });
         if (!alive) return;
-        if (res && res.ok && res.hasUpdate && getSkippedVersion() !== res.latestVersion) setUpd(res);
+        if (res && res.ok) {
+          lastOkAt = Date.now();
+          attempts = 0;
+          if (res.hasUpdate && getSkippedVersion() !== res.latestVersion) {
+            setUpd(res);
+            return;
+          }
+          if (!res.hasUpdate) setUpd(null);
+          return;
+        }
       } catch {
-        /* 静默失败，不打扰用户 */
+        /* ignore */
+      } finally {
+        running = false;
       }
-    }, isNativeApp() ? 3200 : 2200);
+      if (alive && attempts < 4) {
+        clearTimeout(timer);
+        timer = setTimeout(() => void run(true), 6000 * attempts);
+      }
+    };
+
+    // 启动后快速检查一次；失败自动重试，网络恢复或回到前台时补查，避免一次断网就整天不提示
+    timer = setTimeout(() => void run(true), isNativeApp() ? 1600 : 1200);
+    const onOnline = () => {
+      attempts = 0;
+      void run(true);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastOkAt > 10 * 60 * 1000) {
+        attempts = 0;
+        void run(true);
+      }
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       alive = false;
       clearTimeout(timer);
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [info?.version]);
 
-  useEffect(
-    () => () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-    },
-    []
-  );
+  useEffect(() => {
+    if (!upd) return;
+    const sameVer = dl.version === upd.latestVersion;
+    if (dl.state === 'done' && sameVer && doneToastRef.current !== upd.latestVersion) {
+      doneToastRef.current = upd.latestVersion;
+      toast('下载完成，正在调起安装界面', 'success');
+      const t = setTimeout(() => setUpd(null), 1800);
+      return () => clearTimeout(t);
+    }
+    if (dl.state === 'failed' && sameVer) {
+      const key = upd.latestVersion + '|' + (dl.error || '');
+      if (errToastRef.current !== key) {
+        errToastRef.current = key;
+        toast(dl.error || '下载失败，请稍后重试', 'error');
+      }
+    }
+  }, [dl.state, dl.version, dl.error, upd, toast]);
 
   if (!upd) return null;
 
-  const stopPoll = () => {
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
-    }
-  };
+  const sameVer = !dl.version || dl.version === upd.latestVersion;
+  const dlActive = sameVer && ['pending', 'downloading', 'paused'].includes(dl.state);
+  const dlDone = sameVer && dl.state === 'done';
+  const dlFailed = sameVer && dl.state === 'failed';
+  const pct = Math.round((dl.progress || 0) * 100);
 
   const install = async () => {
     if (!isNativeApp()) {
@@ -128,48 +178,22 @@ function UpdateBanner() {
       }
       return;
     }
-    setBusy(true);
-    setDl({ state: 'pending', progress: 0 });
     try {
-      await installUpdateNative(upd);
-      toast('开始下载安装包，可在通知栏查看进度', 'success');
-      stopPoll();
-      pollRef.current = setInterval(async () => {
-        try {
-          const st = await window.api?.update?.getStatus?.();
-          if (!st) return;
-          setDl(st);
-          if (st.state === 'done' || st.state === 'failed') {
-            stopPoll();
-            if (st.state === 'done') {
-              toast('下载完成，正在调起安装界面', 'success');
-              setTimeout(() => {
-                setUpd(null);
-                setBusy(false);
-              }, 1800);
-            } else {
-              setBusy(false);
-              toast(st.error || '下载失败，请稍后重试', 'error');
-            }
-          }
-        } catch {
-          /* ignore */
-        }
-      }, 900);
+      const before = getUpdateDownloadState();
+      const reused = before.state !== 'idle' && before.version === upd.latestVersion && before.state !== 'failed';
+      await startUpdateDownload(upd);
+      if (!reused) toast('开始下载安装包，可在通知栏查看进度', 'success');
     } catch (e) {
-      setBusy(false);
-      setDl(null);
       toast((e && e.message) || '启动更新失败', 'error');
     }
   };
 
   const subText = (() => {
-    if (dl) {
-      if (dl.state === 'done') return '下载完成，正在调起安装…';
-      if (dl.state === 'failed') return dl.error || '下载失败';
-      const pct = Math.round((dl.progress || 0) * 100);
+    if (dlActive) {
       return `正在下载 ${pct}%${dl.total > 0 ? ` · ${formatBytes(dl.bytes || 0)} / ${formatBytes(dl.total)}` : ''}`;
     }
+    if (dlDone) return '下载完成，正在调起安装…';
+    if (dlFailed) return dl.error || '下载失败';
     if (upd.notes) return String(upd.notes).split('\n').filter(Boolean)[0].slice(0, 42);
     return upd.size ? `安装包 ${formatBytes(upd.size)}` : '点击立即获取新版本';
   })();
@@ -183,8 +207,8 @@ function UpdateBanner() {
         <strong>发现新版本 v{upd.latestVersion}</strong>
         <span>{subText}</span>
       </div>
-      <button type="button" className="btn btn-primary btn-xs ub-go" onClick={install} disabled={busy}>
-        {busy ? '下载中…' : isNativeApp() ? (upd.apkUrl ? '立即更新' : '查看发布页') : '前往下载'}
+      <button type="button" className="btn btn-primary btn-xs ub-go" onClick={install} disabled={dlActive}>
+        {dlActive ? `下载中 ${pct}%` : dlDone ? '重新安装' : dlFailed ? '重试更新' : isNativeApp() ? (upd.apkUrl ? '立即更新' : '查看发布页') : '前往下载'}
       </button>
       <button
         type="button"
