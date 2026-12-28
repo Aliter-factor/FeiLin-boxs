@@ -8,6 +8,10 @@ import { cls } from '../format';
 import { exitFullscreen, isFullscreen, onFullscreenChange, toggleFullscreen } from '../fullscreen';
 import { EmptyState, ErrorState, Spinner } from '../components/ui';
 
+// 安卓 WebView 在 <video> 没有 poster 时会强制画一张“灰色大播放键”默认封面，
+// 给一张透明占位图覆盖掉，避免直播画面背景出现超大暂停/播放图标。
+const TRANSPARENT_POSTER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
 function healthDot(h) {
   if (!h) return 'unknown';
   return h.ok ? 'ok' : 'fail';
@@ -356,6 +360,7 @@ export default function Live() {
               <video
                 ref={videoRef}
                 className="live-video"
+                poster={TRANSPARENT_POSTER}
                 playsInline
                 onClick={() => {
                   const v = videoRef.current;
