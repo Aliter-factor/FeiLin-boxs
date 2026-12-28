@@ -13,12 +13,12 @@ import {
   clearSkipVersion,
   formatBytes,
   getUpdateSource,
-  installUpdateNative,
   isAutoUpdateCheck,
   isNativeApp,
   setAutoUpdateCheck,
   setUpdateSource,
 } from '../updater';
+import { startUpdateDownload, useUpdateDownload } from '../updateDownload';
 
 const TABS = [
   { id: 'appearance', label: '外观与角色', icon: 'palette', hint: '主题色、密度与菲林' },
@@ -1143,15 +1143,15 @@ function AboutTab() {
   const [showLog, setShowLog] = useState(false);
 
   // 应用内更新
-  const currentVersion = info?.version || (typeof window !== 'undefined' && window.__FEILIN_APP_VERSION__) || '1.2.27';
+  const currentVersion = info?.version || (typeof window !== 'undefined' && window.__FEILIN_APP_VERSION__) || '1.2.30';
   const [updSource, setUpdSource] = useState(() => getUpdateSource());
   const [updAuto, setUpdAuto] = useState(() => isAutoUpdateCheck());
   const [updChecking, setUpdChecking] = useState(false);
   const [updInfo, setUpdInfo] = useState(null);
   const [updErr, setUpdErr] = useState('');
-  const [dlState, setDlState] = useState(null);
-  const [installing, setInstalling] = useState(false);
-  const pollRef = useRef(null);
+  const dl = useUpdateDownload();
+  const dlActive = ['pending', 'downloading', 'paused'].includes(dl.state);
+  const dlPct = Math.round((dl.progress || 0) * 100);
 
   // 网络双栈诊断
   const [net, setNet] = useState(() => (typeof window !== 'undefined' ? window.__FEILIN_NET__ || null : null));
@@ -1161,12 +1161,6 @@ function AboutTab() {
     window.addEventListener('feilin:net', onNet);
     return () => window.removeEventListener('feilin:net', onNet);
   }, []);
-  useEffect(
-    () => () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-    },
-    []
-  );
 
   const runUpdateCheck = async () => {
     setUpdChecking(true);
@@ -1184,13 +1178,6 @@ function AboutTab() {
       setUpdErr((e && e.message) || '检查更新失败');
     } finally {
       setUpdChecking(false);
-    }
-  };
-
-  const stopPoll = () => {
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
     }
   };
 
@@ -1216,34 +1203,9 @@ function AboutTab() {
       }
       return;
     }
-    setInstalling(true);
-    setDlState({ state: 'pending', progress: 0 });
     try {
-      await installUpdateNative(updInfo);
-      toast('已开始下载安装包，可在通知栏查看进度', 'success');
-      stopPoll();
-      pollRef.current = setInterval(async () => {
-        try {
-          const st = await window.api?.update?.getStatus?.();
-          if (!st) return;
-          setDlState(st);
-          if (st.state === 'failed' || st.state === 'done') {
-            stopPoll();
-            if (st.state === 'failed') {
-              setInstalling(false);
-              toast(st.error || '下载失败，请稍后重试', 'error');
-            } else {
-              toast('下载完成，正在调起安装界面', 'success');
-              setTimeout(() => setInstalling(false), 1500);
-            }
-          }
-        } catch {
-          /* ignore */
-        }
-      }, 900);
+      await startUpdateDownload(updInfo);
     } catch (e) {
-      setInstalling(false);
-      setDlState(null);
       toast((e && e.message) || '启动下载失败', 'error');
     }
   };
@@ -1417,8 +1379,15 @@ function AboutTab() {
             <Icon name="refresh" size={14} className={updChecking ? 'spin' : ''} /> {updChecking ? '检查中…' : '检查更新'}
           </button>
           {updInfo && updInfo.hasUpdate && (
-            <button type="button" className="btn btn-soft btn-sm" onClick={startInstall} disabled={installing}>
-              <Icon name="download" size={14} /> {installing ? '下载中…' : isNativeApp() ? `下载并安装 v${updInfo.latestVersion}` : `打开发布页看 v${updInfo.latestVersion}`}
+            <button type="button" className="btn btn-soft btn-sm" onClick={startInstall} disabled={dlActive}>
+              <Icon name="download" size={14} />{' '}
+              {dlActive
+                ? `下载中 ${dlPct}%`
+                : dl.state === 'done' && dl.version === updInfo.latestVersion
+                  ? `重新安装 v${updInfo.latestVersion}`
+                  : isNativeApp()
+                    ? `下载并安装 v${updInfo.latestVersion}`
+                    : `打开发布页看 v${updInfo.latestVersion}`}
             </button>
           )}
         </div>
@@ -1436,17 +1405,23 @@ function AboutTab() {
               </span>
             </div>
             {updInfo.notes && <pre className="update-notes">{updInfo.notes.slice(0, 1200)}</pre>}
-            {dlState && (
+          </div>
+        )}
+        {dl.state !== 'idle' && (
+          <div className="update-result">
+            <div className="update-result-head">
+              <strong>{dl.state === 'done' ? '更新包已下载' : dl.state === 'failed' ? '更新下载失败' : `正在下载更新 v${dl.version || ''}`}</strong>
+              <span>{dl.state === 'failed' ? dl.error || '请重试' : dl.state === 'done' ? '可重新调起安装' : `${dlPct}%`}</span>
+            </div>
+            {dl.state !== 'failed' && (
               <div className="update-progress">
                 <div className="update-progress-bar">
-                  <i style={{ width: `${Math.round((dlState.progress || 0) * 100)}%` }} />
+                  <i style={{ width: `${dl.state === 'done' ? 100 : dlPct}%` }} />
                 </div>
                 <span>
-                  {dlState.state === 'done'
+                  {dl.state === 'done'
                     ? '下载完成，正在安装…'
-                    : dlState.state === 'failed'
-                      ? dlState.error || '下载失败'
-                      : `下载中 ${Math.round((dlState.progress || 0) * 100)}%${dlState.total > 0 ? ` · ${formatBytes(dlState.bytes || 0)} / ${formatBytes(dlState.total)}` : ''}`}
+                    : `下载中 ${dlPct}%${dl.total > 0 ? ` · ${formatBytes(dl.bytes || 0)} / ${formatBytes(dl.total)}` : ''}`}
                 </span>
               </div>
             )}

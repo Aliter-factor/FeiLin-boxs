@@ -57,7 +57,7 @@ await build({
   inject: [path.join(here, 'mobile/shims/globals.js')],
   define: {
     'process.env.NODE_ENV': '"production"',
-    __APP_VERSION__: '"1.2.29"',
+    __APP_VERSION__: '"1.2.30"',
   },
   outfile: path.join(outAssets, 'app.js'),
   logLevel: 'info',
