@@ -3,6 +3,7 @@ package com.tvbox.mobile;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
@@ -10,11 +11,14 @@ import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
 
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.BridgeWebViewClient;
 
 public class MainActivity extends BridgeActivity {
     /** 防止 insets 连续变化时重复排队 */
     private boolean reapplyScheduled = false;
+    /** 透明默认视频封面：覆盖安卓 WebView 自带的灰色大播放键 */
+    private Bitmap transparentVideoPoster;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -46,6 +50,15 @@ public class MainActivity extends BridgeActivity {
         if (webView != null) {
             // 替换默认 WebViewClient：处理渲染进程被系统回收/崩溃，避免整个 App 直接闪退
             bridge.setWebViewClient(createSafeWebViewClient());
+            // 替换 WebChromeClient：保留 Capacitor 的全部网页能力，仅把 WebView
+            // 默认的视频封面（灰色大播放按钮）换成透明图，直播和播放器都不再出现
+            transparentVideoPoster = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+            webView.setWebChromeClient(new BridgeWebChromeClient(bridge) {
+                @Override
+                public Bitmap getDefaultVideoPoster() {
+                    return transparentVideoPoster;
+                }
+            });
             webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
             webView.setOnApplyWindowInsetsListener((v, insets) -> {
                 scheduleReapply();
