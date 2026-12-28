@@ -6,7 +6,7 @@ import '../src/styles/index.css';
 import './mobile.css';
 import { exitFullscreen, isFullscreen } from '../src/fullscreen';
 
-const APP_VERSION = '1.2.32';
+const APP_VERSION = '1.2.33';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 输入法弹出时隐藏底部导航，避免底栏被 WebView 的 adjustResize 顶到键盘上方
@@ -286,6 +286,7 @@ async function bootstrap() {
         const res = await plugin.install({
           url,
           fallbackUrl: opts.fallbackUrl || '',
+          urls: opts.downloadUrls || [],
           version: opts.version || '',
         });
         return res || { ok: true };
