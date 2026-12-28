@@ -14,9 +14,11 @@ let state = {
   version: '',
   error: '',
   downloadId: null,
+  speed: 0,
 };
 let pollTimer = null;
 let installPromise = null;
+let lastSample = { at: 0, bytes: 0 };
 
 function isActive(s = state.state) {
   return ACTIVE_STATES.includes(s);
@@ -91,6 +93,19 @@ function mergeStatus(raw) {
       : 0;
 
   const prev = state;
+  const now = Date.now();
+  let speed = 0;
+  if (nextState === 'downloading' && bytes >= 0) {
+    if (lastSample.at > 0 && now > lastSample.at && bytes >= lastSample.bytes) {
+      const inst = ((bytes - lastSample.bytes) * 1000) / (now - lastSample.at);
+      speed = prev.speed > 0 ? prev.speed * 0.55 + inst * 0.45 : inst;
+    } else {
+      speed = prev.speed || 0;
+    }
+    lastSample = { at: now, bytes };
+  } else {
+    lastSample = { at: 0, bytes: 0 };
+  }
   state = {
     ...state,
     state: nextState,
@@ -100,6 +115,7 @@ function mergeStatus(raw) {
     version: raw.version || state.version || '',
     error: raw.error || (nextState === 'failed' ? prev.error || '下载失败，请稍后重试' : ''),
     downloadId: raw.downloadId != null ? raw.downloadId : state.downloadId,
+    speed: nextState === 'downloading' ? Math.max(0, speed) : 0,
   };
 
   if (nextState === 'done' || nextState === 'failed') stopPolling();
@@ -145,7 +161,9 @@ export async function startUpdateDownload(info) {
     version: ver,
     error: '',
     downloadId: null,
+    speed: 0,
   };
+  lastSample = { at: 0, bytes: 0 };
   emit();
 
   installPromise = (async () => {
@@ -167,4 +185,19 @@ export async function startUpdateDownload(info) {
   })();
 
   return installPromise;
+}
+
+export async function cancelUpdateDownload() {
+  stopPolling();
+  installPromise = null;
+  try {
+    const st = await window.api?.update?.cancel?.();
+    if (st) mergeStatus(st);
+  } catch {
+    /* ignore */
+  }
+  state = { ...state, state: 'idle', progress: 0, bytes: 0, speed: 0, error: '', downloadId: null };
+  lastSample = { at: 0, bytes: 0 };
+  emit();
+  return { ...state };
 }

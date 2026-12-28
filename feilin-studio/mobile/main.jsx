@@ -6,7 +6,7 @@ import '../src/styles/index.css';
 import './mobile.css';
 import { exitFullscreen, isFullscreen } from '../src/fullscreen';
 
-const APP_VERSION = '1.2.33';
+const APP_VERSION = '1.2.34';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 输入法弹出时隐藏底部导航，避免底栏被 WebView 的 adjustResize 顶到键盘上方
@@ -295,6 +295,15 @@ async function bootstrap() {
         try {
           const plugin = nativePlugin('UpdateInstaller');
           if (plugin && plugin.getStatus) return (await plugin.getStatus()) || { state: 'idle' };
+        } catch {
+          /* ignore */
+        }
+        return { state: 'idle', progress: 0 };
+      },
+      cancel: async () => {
+        try {
+          const plugin = nativePlugin('UpdateInstaller');
+          if (plugin && plugin.cancel) return (await plugin.cancel()) || { state: 'idle' };
         } catch {
           /* ignore */
         }

@@ -2315,6 +2315,22 @@ export default function Player() {
         </button>
       )}
 
+      {/* ---------- 右侧悬浮截屏：与左侧锁按钮同一水平中线（横向中线最右侧），锁定画面时隐藏 ---------- */}
+      {phase === 'ready' && !locked && controlsOn && (
+        <button
+          type="button"
+          className="player-side-shot"
+          aria-label="截屏"
+          title="截屏保存到相册"
+          onClick={(e) => {
+            e.stopPropagation();
+            void captureScreenshot();
+          }}
+        >
+          <Icon name="camera" size={18} />
+        </button>
+      )}
+
       
       
       {/* ---------- 手势调节（亮度 / 音量）：贴边半透明竖向胶囊，不遮画面中心 ---------- */}
@@ -3084,9 +3100,6 @@ export default function Player() {
             </button>
             <button type="button" className="pc-btn" aria-label={isFs ? '退出全屏' : '全屏'} onClick={toggleFullscreen} title="全屏 (F)">
               <Icon name={isFs ? 'exitFullscreen' : 'fullscreen'} size={19} />
-            </button>
-            <button type="button" className="pc-btn pc-shot-btn" aria-label="截屏" title="截屏保存到相册" onClick={captureScreenshot}>
-              <Icon name="camera" size={19} />
             </button>
           </div>
         </div>
