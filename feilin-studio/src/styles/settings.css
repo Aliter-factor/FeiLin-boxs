@@ -1136,3 +1136,10 @@
 .update-banner .ub-x:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
 html[data-mobile='true'] .update-banner { top: calc(env(safe-area-inset-top, 0px) + 8px); max-width: calc(100vw - 24px); }
 html[data-tier='low'] .update-banner { backdrop-filter: none; }
+
+/* ===== 设置 → 外部播放器：系统默认视频播放器登记 ===== */
+.sys-player-status { align-items: center; gap: 10px; flex-wrap: wrap; }
+.sys-badge { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 700; background: rgba(255, 255, 255, 0.07); color: var(--muted, #b9aec0); }
+.sys-badge.is-ok { background: rgba(64, 201, 140, 0.16); color: #5fe0a8; }
+.sys-player-actions { flex-wrap: wrap; gap: 8px; }
+.sys-player-note { display: block; margin-top: 8px; line-height: 1.7; }

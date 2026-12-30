@@ -19,13 +19,14 @@ import {
   setUpdateSource,
 } from '../updater';
 import { cancelUpdateDownload, startUpdateDownload, useUpdateDownload } from '../updateDownload';
+import { openLocalVideos } from '../externalOpen';
 
 const TABS = [
   { id: 'appearance', label: '外观与角色', icon: 'palette', hint: '主题色、密度与菲林' },
   { id: 'sources', label: '配置源', icon: 'database', hint: '订阅导入与同步' },
   { id: 'sites', label: '站点开关', icon: 'film', hint: '启用、关闭与测速' },
   { id: 'parse', label: '解析接口', icon: 'plug', hint: '换直链与解析测速' },
-  { id: 'player', label: '外部播放器', icon: 'play', hint: 'PotPlayer / mpv / VLC' },
+  { id: 'player', label: '外部播放器', icon: 'play', hint: '默认应用与 PotPlayer / mpv' },
   { id: 'ai', label: 'AI 剧情助手', icon: 'bot', hint: '密钥与模型配置' },
   { id: 'about', label: '关于与角色', icon: 'info', hint: '版本、目录与菲林档案' },
 ];
@@ -888,6 +889,108 @@ const PLAYER_KEYS = [
   ['MPC-HC', 'MPC-HC'],
 ];
 
+/** 桌面端：把本应用登记到 Windows「打开方式 / 默认应用」列表，并展示当前状态 */
+function SystemPlayerSection() {
+  const ex = typeof window !== 'undefined' ? window.api?.external : null;
+  const toast = useApp((s) => s.toast);
+  const [status, setStatus] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const refresh = useCallback(async () => {
+    if (!ex?.status) return;
+    try {
+      setStatus(await ex.status());
+    } catch {
+      /* ignore */
+    }
+  }, [ex]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  if (!ex) return null;
+
+  const apply = async () => {
+    setBusy(true);
+    try {
+      const st = await ex.applyDefault();
+      setStatus(st);
+      toast(st?.registered ? '已重新登记到系统默认应用列表' : '登记未完成，请稍后重试', st?.registered ? 'success' : 'error');
+    } catch (err) {
+      toast('登记失败：' + errorText(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openSettings = async () => {
+    try {
+      await ex.openDefaultSettings();
+    } catch (err) {
+      toast(errorText(err), 'error');
+    }
+  };
+
+  const pick = async () => {
+    try {
+      const list = await ex.pick();
+      if (list?.length) openLocalVideos(list, toast);
+    } catch (err) {
+      toast('打开本地视频失败：' + errorText(err), 'error');
+    }
+  };
+
+  const supported = Boolean(status?.supported ?? ex.supported);
+  const exts = status?.exts || [];
+  const defaults = status?.defaultExts || [];
+  const allDefault = exts.length > 0 && defaults.length >= exts.length;
+
+  return (
+    <section className="set-block sys-player-block">
+      <div className="set-block-head">
+        <h3>系统默认视频播放器</h3>
+        <p>
+          把菲林放映室登记到 Windows 的「打开方式」和「默认应用」列表。之后双击视频文件、或右键「打开方式 → 菲林放映室」，
+          就会直接用内置播放器放映；也可以把视频文件拖进窗口播放。
+        </p>
+      </div>
+      <div className="set-row sys-player-status">
+        <span className={cls('sys-badge', status?.registered && 'is-ok')}>
+          <Icon name={status?.registered ? 'check' : 'info'} size={14} />
+          {status == null ? '正在检查登记状态…' : status.registered ? '已登记到系统' : supported ? '尚未登记' : '当前系统不支持自动登记'}
+        </span>
+        {supported && (
+          <span className="set-hint-note">
+            当前默认：{defaults.length ? defaults.map((e) => e.toUpperCase()).join(' / ') : '暂未设为默认'}
+          </span>
+        )}
+      </div>
+      {supported && (
+        <>
+          <div className="set-row sys-player-actions">
+            <button type="button" className="btn btn-soft" onClick={apply} disabled={busy}>
+              {busy ? <Spinner size={14} /> : <Icon name="refresh" size={15} />} 重新登记文件关联
+            </button>
+            <button type="button" className="btn btn-primary" onClick={openSettings}>
+              <Icon name="external" size={15} /> 打开系统「默认应用」设置
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={pick}>
+              <Icon name="folder" size={15} /> 打开本地视频…
+            </button>
+          </div>
+          <p className="set-hint-note sys-player-note">
+            登记格式：{exts.map((e) => e.toUpperCase()).join(' · ') || '—'}。
+            {allDefault
+              ? '当前已经是这些格式的默认播放器。'
+              : 'Windows 不允许应用静默修改默认程序：请在系统设置里把「菲林放映室」设为默认，或在视频文件上右键 → 打开方式 → 菲林放映室 → 始终使用。'}
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
 function PlayerTab() {
   const settings = useApp((s) => s.settings) || {};
   const patchSettings = useApp((s) => s.patchSettings);
@@ -952,6 +1055,7 @@ function PlayerTab() {
 
   return (
     <div className="settings-panel">
+      <SystemPlayerSection />
       <section className="set-block">
         <div className="set-block-head">
           <h3>自动检测到的播放器</h3>

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { IPC } from '@shared/ipc'
 import type {
   AiFrame,
@@ -11,6 +11,7 @@ import type {
   CategoryPage,
   ConfigSource,
   SourcePresetInfo,
+  ExternalVideo,
   FavoriteItem,
   HistoryItem,
   HomeSection,
@@ -27,6 +28,7 @@ import type {
   SearchResponse,
   Site,
   TestResult,
+  VideoAssocStatus,
   VodDetail
 } from '@shared/types'
 
@@ -36,6 +38,51 @@ const api = {
   /** 窗口整体全屏（隐藏标题栏与任务栏），多屏观赛全屏用 */
   setFullscreen: (flag: boolean): Promise<boolean> =>
     ipcRenderer.invoke(IPC.windowFullscreen, Boolean(flag)),
+
+  win: {
+    minimize: (): void => ipcRenderer.send(IPC.windowMinimize),
+    toggleMaximize: (): Promise<boolean> => ipcRenderer.invoke(IPC.windowToggleMaximize),
+    close: (): void => ipcRenderer.send(IPC.windowClose),
+    isMaximized: (): Promise<boolean> => ipcRenderer.invoke(IPC.windowIsMaximized),
+    // 无边框且不保留原生 thickFrame（消除顶部白色描边）后，由主进程按光标位置手动改窗口大小
+    beginResize: (edge: string): void => ipcRenderer.send(IPC.windowResizeBegin, String(edge || '')),
+    endResize: (): void => ipcRenderer.send(IPC.windowResizeEnd),
+    onMaximizeChange: (cb: (flag: boolean) => void): (() => void) => {
+      const listener = (_e: unknown, flag: boolean): void => cb(Boolean(flag))
+      ipcRenderer.on(IPC.windowMaximized, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.windowMaximized, listener)
+      }
+    }
+  },
+
+  // 外部视频：双击 / 打开方式 / 第二实例转发 / 拖拽 / 系统选择框 / 默认播放器登记
+  external: {
+    supported: process.platform === 'win32',
+    platform: process.platform,
+    /** 取走启动时排队的外部视频，并告知主进程渲染进程已就绪 */
+    take: (): Promise<ExternalVideo[]> => ipcRenderer.invoke(IPC.externalTake),
+    onOpen: (cb: (videos: ExternalVideo[]) => void): (() => void) => {
+      const listener = (_e: unknown, videos: ExternalVideo[]): void => cb(Array.isArray(videos) ? videos : [])
+      ipcRenderer.on(IPC.externalOpen, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.externalOpen, listener)
+      }
+    },
+    pick: (): Promise<ExternalVideo[]> => ipcRenderer.invoke(IPC.externalPick),
+    describe: (paths: string[]): Promise<ExternalVideo[]> =>
+      ipcRenderer.invoke(IPC.externalDescribe, Array.isArray(paths) ? paths : []),
+    pathForFile: (file: File): string => {
+      try {
+        return webUtils.getPathForFile(file) || ''
+      } catch {
+        return ''
+      }
+    },
+    status: (): Promise<VideoAssocStatus> => ipcRenderer.invoke(IPC.externalStatus),
+    applyDefault: (): Promise<VideoAssocStatus> => ipcRenderer.invoke(IPC.externalApplyDefault),
+    openDefaultSettings: (): Promise<void> => ipcRenderer.invoke(IPC.externalOpenDefaultSettings)
+  },
 
   settings: {
     get: (): Promise<AppSettings> => ipcRenderer.invoke(IPC.settingsGet),
@@ -128,6 +175,15 @@ const api = {
     detect: (): Promise<PlayerInfo[]> => ipcRenderer.invoke(IPC.playerDetect),
     open: (url: string, title: string): Promise<{ player: string; args: string[] }> =>
       ipcRenderer.invoke(IPC.playerOpen, url, title)
+  },
+
+  cast: {
+    discover: (options?: { timeout?: number }): Promise<{ ok: boolean; devices: unknown[]; error?: string }> =>
+      ipcRenderer.invoke('cast:discover', options ?? {}),
+    play: (input: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('cast:play', input ?? {}),
+    stop: (input: Record<string, unknown>): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('cast:stop', input ?? {})
   },
 
   parse: {

@@ -42,6 +42,12 @@ function buildWatchUrl({ siteKey, vodId, lineIndex, epIndex, name, pic }) {
   return `/watch/${encodeURIComponent(siteKey)}/${encodeURIComponent(String(vodId))}?${q.toString()}`;
 }
 
+function stripExt(name) {
+  const s = String(name || '');
+  const i = s.lastIndexOf('.');
+  return i > 0 ? s.slice(0, i) : s;
+}
+
 function PlayerToasts() {
   const toasts = useApp((s) => s.toasts);
   const dismiss = useApp((s) => s.dismissToast);
@@ -66,9 +72,15 @@ export default function Player() {
   const route = useRoute();
   // 离线片库入口：/offline/<缓存id>，不依赖网络详情/解析接口，直接播放本地 Blob
   const isOfflineRoute = route.segments[0] === 'offline';
+  // 外部视频入口：/local?path=&src=&name=，双击 / 打开方式 / 拖拽进来的本地视频直接用内置播放器放映
+  const isLocalRoute = route.segments[0] === 'local';
+  const localSrc = isLocalRoute ? route.query.src || '' : '';
+  const localPath = isLocalRoute ? route.query.path || '' : '';
+  const localName = isLocalRoute ? route.query.name || '' : '';
+  const standaloneRoute = isOfflineRoute || isLocalRoute;
   const offlineId = isOfflineRoute ? decodeURIComponent(route.segments[1] || '') : '';
-  const siteKey = isOfflineRoute ? '' : route.segments[1] || '';
-  const vodId = isOfflineRoute ? '' : route.segments[2] || '';
+  const siteKey = standaloneRoute ? '' : route.segments[1] || '';
+  const vodId = standaloneRoute ? '' : route.segments[2] || '';
   const settings = useApp((s) => s.settings) || {};
   const toast = useApp((s) => s.toast);
   const bumpLibrary = useApp((s) => s.bumpLibrary);
@@ -247,7 +259,7 @@ export default function Player() {
   const currentLine = lines[lineIndex] || lines[0];
   const episodes = currentLine?.episodes || [];
   const ep = episodes[epIndex];
-  const epName = ep?.name || `第 ${epIndex + 1} 集`;
+  const epName = isLocalRoute ? '本地视频' : ep?.name || `第 ${epIndex + 1} 集`;
   const hasPrev = epIndex > 0;
   const hasNext = epIndex < episodes.length - 1;
   // 跳过片头片尾配置（来自设置，缺省 90s / 60s / 自动开）
@@ -285,6 +297,27 @@ export default function Player() {
     setStarting(true);
     setLevels([]);
     setLevel(-1);
+
+    if (isLocalRoute) {
+      if (!localSrc && !localPath) {
+        setDetailErr('缺少视频路径，无法播放这个本地视频。');
+        setDetailLoading(false);
+        return () => {
+          alive = false;
+        };
+      }
+      const fallbackName = localPath.split(/[\\/]/).pop() || '本地视频';
+      setDetail({
+        vod_name: stripExt(localName || fallbackName) || '本地视频',
+        vod_pic: '',
+        siteName: '本地视频',
+        lines: [],
+      });
+      setDetailLoading(false);
+      return () => {
+        alive = false;
+      };
+    }
 
     if (isOfflineRoute) {
       (async () => {
@@ -346,7 +379,7 @@ export default function Player() {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [siteKey, vodId, isOfflineRoute, offlineId]);
+  }, [siteKey, vodId, isOfflineRoute, offlineId, isLocalRoute, localSrc, localPath, localName]);
 
   // normalize invalid line / ep once detail arrives
   useEffect(() => {
@@ -367,7 +400,7 @@ export default function Player() {
 
   // keep hash in sync (deep-link / reload friendly)
   useEffect(() => {
-    if (!detail || isOfflineRoute) return;
+    if (!detail || standaloneRoute) return;
     const url = buildWatchUrl({ siteKey, vodId, lineIndex, epIndex, name: detail.vod_name, pic: detail.vod_pic });
     navigate(url, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -387,6 +420,26 @@ export default function Player() {
       }
       offlinePlayRef.current = null;
     };
+
+    if (isLocalRoute) {
+      releasePrevOffline();
+      setMediaError('');
+      setEnded(false);
+      setStarting(true);
+      setWaiting(false);
+      setLevels([]);
+      setLevel(-1);
+      if (!localSrc) {
+        setResolveInfo({ raw: localPath, ok: false, error: '缺少可播放的本地视频地址', attempts: [] });
+        setPlayUrl('');
+        setPhase('error');
+        return;
+      }
+      setResolveInfo({ raw: localPath, ok: true, url: localSrc, local: true, attempts: [] });
+      setPlayUrl(localSrc);
+      setPhase('ready');
+      return;
+    }
 
     if (isOfflineRoute) {
       if (!offlineRouteMeta) return;
@@ -492,7 +545,7 @@ export default function Player() {
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail, lineIndex, epIndex, nonce, isOfflineRoute, offlineRouteMeta, siteKey, vodId]);
+  }, [detail, lineIndex, epIndex, nonce, isOfflineRoute, offlineRouteMeta, siteKey, vodId, isLocalRoute, localSrc, localPath]);
 
   // ---------------- attach media ----------------
   useEffect(() => {
@@ -525,7 +578,8 @@ export default function Player() {
     v.load();
 
     const offlineMode = !!(offlinePlayRef.current && offlinePlayRef.current.isOffline);
-    const isHls = offlineMode ? offlinePlayRef.current.kind === 'hls' : isHlsUrl(playUrl) || playUrl.includes('.m3u8');
+    const localMode = isLocalRoute;
+    const isHls = localMode ? false : offlineMode ? offlinePlayRef.current.kind === 'hls' : isHlsUrl(playUrl) || playUrl.includes('.m3u8');
     const tryPlay = () => {
       if (disposed || !videoRef.current) return;
       const p = v.play();
@@ -622,14 +676,14 @@ export default function Player() {
     }
   }, [volume, muted, swipeVol]);
 
-  // 切换影片（换一部片子）时，手势亮度/音量回到默认
+  // 切换影片（换一部片子 / 换一个外部视频）时，手势亮度/音量回到默认
   useEffect(() => {
     setBrightness(1);
     brightnessRef.current = 1;
     setSwipeVol(null);
     swipeVolRef.current = null;
     setSwipeHud(null);
-  }, [siteKey, vodId]);
+  }, [siteKey, vodId, localSrc]);
 
   // 切集 / 换片：重置片头片尾跳过状态
   useEffect(() => {
@@ -828,7 +882,7 @@ export default function Player() {
     wakeControls();
   }, [wakeControls]);
 
-  // 切换影片 / 线路 / 集数时恢复默认未锁定，不把上一集的锁屏状态带到下一集
+  // 切换影片 / 线路 / 集数 / 本地视频时恢复默认未锁定，不把上一集的锁屏状态带到下一集
   useEffect(() => {
     clearTimeout(lockUiTimerRef.current);
     clearTimeout(lockTriggerTimerRef.current);
@@ -837,7 +891,7 @@ export default function Player() {
     setLocked(false);
     setLockUiVisible(false);
     setLockTriggerSuppressed(false);
-  }, [siteKey, vodId, lineIndex, epIndex]);
+  }, [siteKey, vodId, lineIndex, epIndex, localSrc]);
 
   const scanCast = useCallback(async () => {
     const seq = ++castScanSeq.current;
@@ -2236,7 +2290,24 @@ export default function Player() {
           onError={() => {
             const v = videoRef.current;
             if (playUrl && !hlsRef.current && v?.error) {
-              setMediaError(`视频解码或加载失败（${v.error.message || '未知错误'}）。`);
+              if (isLocalRoute) {
+                const code = v.error.code;
+                const reason =
+                  code === 1
+                    ? '播放被中止'
+                    : code === 2
+                      ? '读取文件失败'
+                      : code === 3
+                        ? '视频解码失败'
+                        : code === 4
+                          ? '当前视频格式或编码不受支持'
+                          : v.error.message || '未知错误';
+                setMediaError(
+                  `无法播放这个本地视频（${reason}）。内置播放器支持 MP4（H.264/AAC）、WebM、MOV 等格式；若文件是 MKV / AVI / RMVB 等编码，请先转码为 MP4 再打开。`
+                );
+              } else {
+                setMediaError(`视频解码或加载失败（${v.error.message || '未知错误'}）。`);
+              }
             }
           }}
         />
@@ -2251,7 +2322,7 @@ export default function Player() {
           <button
             type="button"
             className="pt-btn pt-back"
-            aria-label="返回详情"
+            aria-label={isLocalRoute ? '返回' : '返回详情'}
             onClick={() => (isOfflineRoute ? navigate('/library?tab=offline') : smartBack())}
           >
             <Icon name="arrowLeft" size={19} />
@@ -2259,21 +2330,31 @@ export default function Player() {
           <div className="pt-title">
             <strong title={title}>{title}</strong>
             <span>
-              {episodes.length > 1 ? `${epName} · ` : ''}
-              第 {epIndex + 1}/{episodes.length || 1} 集 · {detail?.siteName || ''}
+              {isLocalRoute ? (
+                <>本地视频 · 内置播放器</>
+              ) : (
+                <>
+                  {episodes.length > 1 ? `${epName} · ` : ''}
+                  第 {epIndex + 1}/{episodes.length || 1} 集 · {detail?.siteName || ''}
+                </>
+              )}
             </span>
           </div>
         </div>
         <div className="pt-right">
-          <button type="button" className={cls('pt-pill', drawer === 'ai' && 'is-active')} onClick={() => setDrawer(drawer === 'ai' ? null : 'ai')}>
-            <Icon name="sparkle" size={15} /> <span>AI 剧情</span>
-          </button>
-          <button type="button" className={cls('pt-pill', drawer === 'eps' && 'is-active')} onClick={() => setDrawer(drawer === 'eps' ? null : 'eps')}>
-            <Icon name="episodes" size={15} /> <span>选集</span>
-          </button>
-          <button type="button" className={cls('pt-pill', drawer === 'info' && 'is-active')} onClick={() => setDrawer(drawer === 'info' ? null : 'info')}>
-            <Icon name="info" size={15} /> <span>线路</span>
-          </button>
+          {!isLocalRoute && (
+            <>
+              <button type="button" className={cls('pt-pill', drawer === 'ai' && 'is-active')} onClick={() => setDrawer(drawer === 'ai' ? null : 'ai')}>
+                <Icon name="sparkle" size={15} /> <span>AI 剧情</span>
+              </button>
+              <button type="button" className={cls('pt-pill', drawer === 'eps' && 'is-active')} onClick={() => setDrawer(drawer === 'eps' ? null : 'eps')}>
+                <Icon name="episodes" size={15} /> <span>选集</span>
+              </button>
+              <button type="button" className={cls('pt-pill', drawer === 'info' && 'is-active')} onClick={() => setDrawer(drawer === 'info' ? null : 'info')}>
+                <Icon name="info" size={15} /> <span>线路</span>
+              </button>
+            </>
+          )}
           <button type="button" className={cls('pt-pill', drawer === 'keys' && 'is-active')} onClick={() => setDrawer(drawer === 'keys' ? null : 'keys')} title="快捷键">
             <Icon name="keyboard" size={15} />
           </button>
@@ -2417,12 +2498,18 @@ export default function Player() {
       {!detailLoading && detailErr && (
         <div className="player-overlay is-error">
           <FeilinCanvas height={150} mood="paused" anim="auto" interactive={false} followPointer={false} />
-          <h2>这部片子暂时放不了</h2>
+          <h2>{isLocalRoute ? '这个本地视频打不开' : '这部片子暂时放不了'}</h2>
           <p>{detailErr}</p>
           <div className="overlay-actions">
-            <button type="button" className="btn btn-soft" onClick={() => navigate(`/detail/${encodeURIComponent(siteKey)}/${encodeURIComponent(String(vodId))}`)}>
-              <Icon name="arrowLeft" size={15} /> 返回详情换线路
-            </button>
+            {isLocalRoute ? (
+              <button type="button" className="btn btn-soft" onClick={() => navigate('/', { replace: true })}>
+                <Icon name="arrowLeft" size={15} /> 返回首页
+              </button>
+            ) : (
+              <button type="button" className="btn btn-soft" onClick={() => navigate(`/detail/${encodeURIComponent(siteKey)}/${encodeURIComponent(String(vodId))}`)}>
+                <Icon name="arrowLeft" size={15} /> 返回详情换线路
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -2444,20 +2531,29 @@ export default function Player() {
             </ul>
           )}
           <div className="overlay-actions">
-            <button type="button" className="btn btn-primary" onClick={() => setNonce((n) => n + 1)}>
-              <Icon name="refresh" size={15} /> 重试本线路
-            </button>
-            {hasNext && (
-              <button type="button" className="btn btn-soft" onClick={() => goEp(epIndex + 1)}>
-                试下一集 <Icon name="chevronRight" size={15} />
+            {!isLocalRoute && (
+              <>
+                <button type="button" className="btn btn-primary" onClick={() => setNonce((n) => n + 1)}>
+                  <Icon name="refresh" size={15} /> 重试本线路
+                </button>
+                {hasNext && (
+                  <button type="button" className="btn btn-soft" onClick={() => goEp(epIndex + 1)}>
+                    试下一集 <Icon name="chevronRight" size={15} />
+                  </button>
+                )}
+                <button type="button" className="btn btn-soft" onClick={() => setDrawer('info')}>
+                  <Icon name="reel" size={15} /> 换线路
+                </button>
+                <button type="button" className="btn btn-soft" onClick={() => navigate(`/detail/${encodeURIComponent(siteKey)}/${encodeURIComponent(String(vodId))}`)}>
+                  去详情页换源
+                </button>
+              </>
+            )}
+            {isLocalRoute && (
+              <button type="button" className="btn btn-soft" onClick={() => navigate('/', { replace: true })}>
+                <Icon name="arrowLeft" size={15} /> 返回首页
               </button>
             )}
-            <button type="button" className="btn btn-soft" onClick={() => setDrawer('info')}>
-              <Icon name="reel" size={15} /> 换线路
-            </button>
-            <button type="button" className="btn btn-soft" onClick={() => navigate(`/detail/${encodeURIComponent(siteKey)}/${encodeURIComponent(String(vodId))}`)}>
-              去详情页换源
-            </button>
           </div>
         </div>
       )}
@@ -2471,14 +2567,21 @@ export default function Player() {
             <button type="button" className="btn btn-primary" onClick={() => { setMediaError(''); setNonce((n) => n + 1); }}>
               <Icon name="refresh" size={15} /> 重新加载
             </button>
-            {hasNext && (
+            {!isLocalRoute && hasNext && (
               <button type="button" className="btn btn-soft" onClick={() => goEp(epIndex + 1)}>
                 下一集
               </button>
             )}
-            <button type="button" className="btn btn-soft" onClick={() => setDrawer('eps')}>
-              换一条线路
-            </button>
+            {!isLocalRoute && (
+              <button type="button" className="btn btn-soft" onClick={() => setDrawer('eps')}>
+                换一条线路
+              </button>
+            )}
+            {isLocalRoute && (
+              <button type="button" className="btn btn-soft" onClick={() => navigate('/', { replace: true })}>
+                <Icon name="arrowLeft" size={15} /> 返回首页
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -2486,9 +2589,9 @@ export default function Player() {
       {showBufferOverlay && !ended && (
         <div className="player-overlay is-buffer">
           <FeilinCanvas height={150} mood="buffer" anim="auto" interactive={false} followPointer={false} />
-          <h2>{starting ? '正在接上放映拷贝…' : '缓冲中，菲林正在接胶片…'}</h2>
+          <h2>{isLocalRoute ? '正在打开本地视频…' : starting ? '正在接上放映拷贝…' : '缓冲中，菲林正在接胶片…'}</h2>
           <p>
-            {epName} · {starting ? '菲林正在把这一集接进放映机' : '网速慢了一拍，正在等下一段胶片'}
+            {isLocalRoute ? title : <>{epName} · {starting ? '菲林正在把这一集接进放映机' : '网速慢了一拍，正在等下一段胶片'}</>}
           </p>
         </div>
       )}
@@ -2563,7 +2666,7 @@ export default function Player() {
                 </button>
               )}
               <button type="button" className="ended-btn is-ghost" onClick={() => smartBack()}>
-                返回详情
+                {isLocalRoute ? '返回' : '返回详情'}
               </button>
             </div>
           )}
@@ -3073,9 +3176,11 @@ export default function Player() {
               </div>
             )}
 
-            <button type="button" className={cls('pc-btn', drawer === 'eps' && 'is-active')} aria-label="选集" onClick={() => setDrawer(drawer === 'eps' ? null : 'eps')} title="选集">
-              <Icon name="episodes" size={19} />
-            </button>
+            {!isLocalRoute && (
+              <button type="button" className={cls('pc-btn', drawer === 'eps' && 'is-active')} aria-label="选集" onClick={() => setDrawer(drawer === 'eps' ? null : 'eps')} title="选集">
+                <Icon name="episodes" size={19} />
+              </button>
+            )}
             <button
               type="button"
               className="pc-btn pc-pip-btn"
@@ -3093,15 +3198,17 @@ export default function Player() {
             >
               <Icon name="pip" size={19} />
             </button>
-            <button
-              type="button"
-              className={cls('pc-btn pc-cast-btn', (drawer === 'cast' || castDevice) && 'is-active')}
-              aria-label="投屏"
-              title="投屏到电视"
-              onClick={openCast}
-            >
-              <Icon name="cast" size={19} />
-            </button>
+            {!isLocalRoute && (
+              <button
+                type="button"
+                className={cls('pc-btn pc-cast-btn', (drawer === 'cast' || castDevice) && 'is-active')}
+                aria-label="投屏"
+                title="投屏到电视"
+                onClick={openCast}
+              >
+                <Icon name="cast" size={19} />
+              </button>
+            )}
             <button type="button" className="pc-btn" aria-label={isFs ? '退出全屏' : '全屏'} onClick={toggleFullscreen} title="全屏 (F)">
               <Icon name={isFs ? 'exitFullscreen' : 'fullscreen'} size={19} />
             </button>

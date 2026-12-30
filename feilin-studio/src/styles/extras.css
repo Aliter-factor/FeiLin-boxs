@@ -851,3 +851,29 @@ html[data-mobile='true'] .dl-lib-queue {
 .ep-grid {
   padding-top: 8px;
 }
+/* ===== 外部视频：拖拽文件进窗口时的投放提示 ===== */
+.drop-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  background: rgba(15, 12, 21, 0.74);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}
+.drop-veil-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 34px 56px;
+  border-radius: 22px;
+  border: 2px dashed var(--accent-line, rgba(255, 178, 36, 0.55));
+  background: rgba(28, 23, 37, 0.94);
+  color: #f3e9d6;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+}
+.drop-veil-card svg { color: var(--accent, #ffb224); }
+.drop-veil-card strong { font-size: 20px; letter-spacing: 0.02em; }
+.drop-veil-card span { font-size: 13px; color: var(--muted, #b9aec0); }

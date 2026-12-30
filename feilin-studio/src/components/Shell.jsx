@@ -14,6 +14,7 @@ import {
   skipVersion,
 } from '../updater';
 import { getUpdateDownloadState, startUpdateDownload, useUpdateDownload } from '../updateDownload';
+import { pickAndOpenLocalVideos } from '../externalOpen';
 
 const NAV = [
   { group: '发现', items: [
@@ -250,6 +251,7 @@ function CommandPalette() {
   const open = useApp((s) => s.paletteOpen);
   const setOpen = useApp((s) => s.setPaletteOpen);
   const homeCache = useApp((s) => s.homeCache);
+  const toast = useApp((s) => s.toast);
   const [q, setQ] = useState('');
   const [idx, setIdx] = useState(0);
   const inputRef = useRef(null);
@@ -288,6 +290,19 @@ function CommandPalette() {
   const items = useMemo(() => {
     const kw = q.trim().toLowerCase();
     const list = [];
+    if (typeof window !== 'undefined' && window.api?.external) {
+      const sub = '选择本机视频文件，用内置播放器放映';
+      if (!kw || '打开本地视频'.includes(kw) || 'local video'.includes(kw) || sub.includes(kw)) {
+        list.push({
+          kind: 'action',
+          key: '__open-local',
+          label: '打开本地视频…',
+          sub,
+          icon: 'folder',
+          run: () => void pickAndOpenLocalVideos(toast),
+        });
+      }
+    }
     for (const g of NAV) {
       for (const n of g.items) {
         if (!kw || n.label.toLowerCase().includes(kw) || n.sub.includes(kw) || g.group.includes(kw)) {
@@ -598,6 +613,17 @@ export function Shell({ route, children }) {
           <FeilinDock collapsed={collapsed} enabled={settings.mascotOn !== false} defaultAnim={settings.mascotSet || 'auto'} />
 
           <div className="side-foot">
+            {window.api?.external && (
+              <button
+                type="button"
+                className="side-sync side-open-local"
+                onClick={() => void pickAndOpenLocalVideos(toast)}
+                title="打开本地视频"
+              >
+                <Icon name="folder" size={15} />
+                {!collapsed && <span>打开本地视频</span>}
+              </button>
+            )}
             <button type="button" className="side-sync" onClick={syncAll} disabled={syncing} title="同步全部配置源">
               <Icon name="refresh" size={15} className={syncing ? 'spin' : ''} />
               {!collapsed && <span>{syncing ? '同步中…' : '同步配置'}</span>}

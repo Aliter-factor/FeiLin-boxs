@@ -4,6 +4,29 @@ export const IPC = {
   openExternal: 'app:open-external',
   /** 窗口整体全屏（不是页面内铺满）：多屏观赛全屏用 */
   windowFullscreen: 'window:fullscreen',
+  windowMinimize: 'window:minimize',
+  windowToggleMaximize: 'window:toggle-maximize',
+  windowClose: 'window:close',
+  windowIsMaximized: 'window:is-maximized',
+  /** 主进程 → 渲染进程：窗口最大化状态变化 */
+  windowMaximized: 'window:maximized',
+  windowResizeBegin: 'window:resize-begin',
+  windowResizeEnd: 'window:resize-end',
+
+  /** 外部视频：渲染进程就绪后取走待打开的文件（同时标记渲染进程已就绪） */
+  externalTake: 'external:take',
+  /** 主进程 → 渲染进程：系统/第二实例/选择文件要播放的视频 */
+  externalOpen: 'external:open',
+  /** 弹系统文件选择框挑本地视频 */
+  externalPick: 'external:pick',
+  /** 把本地路径规范成可播放的视频信息（拖拽用） */
+  externalDescribe: 'external:describe',
+  /** 查询 Windows 文件关联 / 默认应用登记状态 */
+  externalStatus: 'external:status',
+  /** 重新写入当前 exe 的 HKCU 视频文件关联与 Capabilities 登记 */
+  externalApplyDefault: 'external:apply-default',
+  /** 打开 Windows「默认应用」设置页 */
+  externalOpenDefaultSettings: 'external:open-default-settings',
 
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',

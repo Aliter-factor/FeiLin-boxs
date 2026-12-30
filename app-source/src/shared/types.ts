@@ -460,6 +460,30 @@ export interface PlayerInfo {
   source?: 'scan' | 'registry' | 'manual'
 }
 
+/** 外部传入 / 拖入 / 选择的一个本地视频文件 */
+export interface ExternalVideo {
+  path: string
+  name: string
+  /** 可直接交给 <video src> 的 file:// 地址 */
+  url: string
+  /** 小写扩展名，不带点 */
+  ext: string
+  size: number
+}
+
+/** Windows 视频文件关联与默认应用登记状态 */
+export interface VideoAssocStatus {
+  supported: boolean
+  registered: boolean
+  /** 已登记为默认播放器的扩展名（来自 UserChoice） */
+  defaultExts: string[]
+  /** 本应用声明登记的扩展名 */
+  exts: string[]
+  exe: string
+  exeName: string
+  progId: string
+}
+
 export interface SearchOptions {
   /** 限定站点 key，不传则搜索全部可用站点 */
   sites?: string[]

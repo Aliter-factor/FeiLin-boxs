@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, screen, session, shell } from 'electron'
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { IPC } from '@shared/ipc'
@@ -33,7 +33,7 @@ import type { ResolveOptions } from './services/parse'
 import { cancelSearch, searchAll } from './services/search'
 import { DEFAULT_SETTINGS, getSettings, saveSettings } from './services/settings'
 import { getSites, setSiteEnabled, setSitesEnabled, testSite } from './services/sites'
-import { addPreset, ensureBundledSources, listPresets } from './services/presets'
+import { addPreset, ensureBundledSources, listPresets, refreshBundledPreset } from './services/presets'
 import {
   addSource,
   hydrate,
@@ -44,6 +44,15 @@ import {
   updateSource
 } from './services/sources'
 import { flushStore } from './services/store'
+import { registerCastIpc } from './services/cast'
+import {
+  autoRegisterVideoAssociations,
+  focusMainWindow,
+  initExternalVideos,
+  queueExternalArgs,
+  queueExternalPaths,
+  registerExternalIpc
+} from './services/external'
 
 // ── 数据目录：跟着程序走，不写 C 盘用户目录 ────────────────────────────────
 // 开发时是项目根下的 data/；打包后是 exe 同级的 data/（免安装便携形态）。
@@ -82,18 +91,29 @@ function redirectUserData(): void {
 
 redirectUserData()
 
+// 菲林放映室：强制深色窗口主题，让 Windows 11 给无边框窗口画的 DWM 外描边也用深色，消除页面顶部那条白边
+try {
+  nativeTheme.themeSource = 'dark'
+} catch {
+  /* ignore */
+}
+
 let mainWindow: BrowserWindow | null = null
 
 async function createWindow(): Promise<void> {
   const saved = (await getSettings()).window
   mainWindow = new BrowserWindow({
+    title: '菲林放映室',
+    icon: join(process.resourcesPath, 'icon.ico'),
     width: saved.width || DEFAULT_SETTINGS.window.width,
     height: saved.height || DEFAULT_SETTINGS.window.height,
     minWidth: 1100,
     minHeight: 700,
     show: false,
-    // 纯白风格：先把底色刷白，避免启动瞬间的黑屏闪烁
-    backgroundColor: '#ffffff',
+    // 菲林放映室：无边框窗口 + 深紫黑底色，避免启动瞬间的白屏闪烁
+    frame: false,
+    thickFrame: false,
+    backgroundColor: '#14101b',
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -107,6 +127,8 @@ async function createWindow(): Promise<void> {
   })
 
   mainWindow.on('ready-to-show', () => mainWindow?.show())
+  mainWindow.on('maximize', () => mainWindow?.webContents.send(IPC.windowMaximized, true))
+  mainWindow.on('unmaximize', () => mainWindow?.webContents.send(IPC.windowMaximized, false))
 
   // 窗口尺寸记忆：拖动时防抖 400ms 再落盘，避免频繁写文件
   let resizeTimer: NodeJS.Timeout | null = null
@@ -154,6 +176,63 @@ function registerIpc(): void {
   ipcMain.handle(IPC.windowFullscreen, (_e, flag: boolean): boolean => {
     mainWindow?.setFullScreen(Boolean(flag))
     return mainWindow?.isFullScreen() ?? false
+  })
+
+  ipcMain.on(IPC.windowMinimize, () => mainWindow?.minimize())
+  ipcMain.on(IPC.windowClose, () => mainWindow?.close())
+  ipcMain.handle(IPC.windowToggleMaximize, (): boolean => {
+    if (!mainWindow) return false
+    if (mainWindow.isMaximized()) mainWindow.unmaximize()
+    else mainWindow.maximize()
+    return mainWindow.isMaximized()
+  })
+  ipcMain.handle(IPC.windowIsMaximized, (): boolean => mainWindow?.isMaximized() ?? false)
+
+  // 无边框且不保留原生 thickFrame（消除顶部白色描边）后，由主进程按光标位置手动改窗口大小
+  let resizeState: { timer: NodeJS.Timeout } | null = null
+  const stopCustomResize = (): void => {
+    if (!resizeState) return
+    clearInterval(resizeState.timer)
+    resizeState = null
+  }
+  ipcMain.on(IPC.windowResizeBegin, (_e, edge: string) => {
+    stopCustomResize()
+    if (!mainWindow || mainWindow.isMaximized() || mainWindow.isFullScreen()) return
+    const dir = String(edge || '')
+    if (!/^[nsew]{1,2}$/.test(dir)) return
+    const start = mainWindow.getBounds()
+    const cursor0 = screen.getCursorScreenPoint()
+    const timer = setInterval(() => {
+      if (!mainWindow || !resizeState) return
+      const p = screen.getCursorScreenPoint()
+      const dx = p.x - cursor0.x
+      const dy = p.y - cursor0.y
+      let { x, y, width, height } = start
+      const MIN_W = 1100
+      const MIN_H = 700
+      if (dir.includes('e')) width = Math.max(MIN_W, start.width + dx)
+      if (dir.includes('s')) height = Math.max(MIN_H, start.height + dy)
+      if (dir.includes('w')) {
+        const nw = Math.max(MIN_W, start.width - dx)
+        x = start.x + (start.width - nw)
+        width = nw
+      }
+      if (dir.includes('n')) {
+        const nh = Math.max(MIN_H, start.height - dy)
+        y = start.y + (start.height - nh)
+        height = nh
+      }
+      mainWindow.setBounds({ x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) })
+    }, 16)
+    resizeState = { timer }
+  })
+  ipcMain.on(IPC.windowResizeEnd, () => {
+    if (!resizeState) return
+    stopCustomResize()
+    if (mainWindow && !mainWindow.isMaximized()) {
+      const [width, height] = mainWindow.getSize()
+      void saveSettings({ window: { width, height } })
+    }
   })
 
   ipcMain.handle(IPC.settingsGet, () => getSettings())
@@ -286,41 +365,74 @@ function registerIpc(): void {
   )
 }
 
-void app.whenReady().then(async () => {
-  app.setAppUserModelId('com.tvbox.desktop')
+function bootstrap(): void {
+  initExternalVideos(() => mainWindow)
 
-  // 必须在建窗口之前跑完：系统代理指向一个没在监听的端口时（代理软件退出了、
-  // Windows 的代理开关还留着），Chromium 的每个请求都会 ERR_PROXY_CONNECTION_FAILED，
-  // 海报和视频全黑，而主进程的 Node fetch 不读系统代理所以看起来一切正常。
-  await ensureReachableProxy()
-
-  // 房间号频道（huya:// / douyin://）换出来的 m3u8 带防盗链，
-  // 而 hls.js 没法自己设 Referer（forbidden header，会被静默忽略），只能在会话层补。
-  session.defaultSession.webRequest.onBeforeSendHeaders(
-    { urls: ['*://*/*'] },
-    (details, callback) => {
-      const extra = headersFor(details.url)
-      if (extra) Object.assign(details.requestHeaders, extra)
-      callback({ requestHeaders: details.requestHeaders })
-    }
-  )
-
-  registerIpc()
-  await hydrate()
-  // 装完即用：一个配置源都没有时（全新安装）自动装好内置订阅并同步一次，
-  // 用户打开就能搜、能看直播，不必先自己去找订阅地址。
-  await ensureBundledSources()
-  await createWindow()
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) void createWindow()
+  // 打开方式 / 双击视频时系统会再起一个进程：把文件与焦点转交给已在运行的实例
+  app.on('second-instance', (_event, argv, workingDirectory) => {
+    // 先把文件入队再聚焦窗口：渲染进程收到 focus 时会主动来取一次，两条路径都能拿到
+    queueExternalArgs(argv, workingDirectory || process.cwd())
+    focusMainWindow()
   })
-})
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
-})
+  // macOS 通过 Finder「打开方式」传文件
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault()
+    queueExternalPaths([filePath])
+    focusMainWindow()
+  })
 
-app.on('before-quit', () => {
-  void flushStore()
-})
+  void app.whenReady().then(async () => {
+    app.setAppUserModelId('com.feilin.picturehouse')
+
+    // 必须在建窗口之前跑完：系统代理指向一个没在监听的端口时（代理软件退出了、
+    // Windows 的代理开关还留着），Chromium 的每个请求都会 ERR_PROXY_CONNECTION_FAILED，
+    // 海报和视频全黑，而主进程的 Node fetch 不读系统代理所以看起来一切正常。
+    await ensureReachableProxy()
+
+    // 房间号频道（huya:// / douyin://）换出来的 m3u8 带防盗链，
+    // 而 hls.js 没法自己设 Referer（forbidden header，会被静默忽略），只能在会话层补。
+    session.defaultSession.webRequest.onBeforeSendHeaders(
+      { urls: ['*://*/*'] },
+      (details, callback) => {
+        const extra = headersFor(details.url)
+        if (extra) Object.assign(details.requestHeaders, extra)
+        callback({ requestHeaders: details.requestHeaders })
+      }
+    )
+
+    registerIpc()
+    registerExternalIpc()
+    registerCastIpc()
+    await refreshBundledPreset()
+    clearHomeCache()
+    await hydrate()
+    // 装完即用：一个配置源都没有时（全新安装）自动装好内置订阅并同步一次，
+    // 用户打开就能搜、能看直播，不必先自己去找订阅地址。
+    await ensureBundledSources()
+    await createWindow()
+    // 首次启动 / 双击 / 打开方式带进来的视频文件：先入队，渲染进程就绪后取走播放
+    queueExternalArgs(process.argv)
+    // 把当前 exe 登记到「打开方式」和系统「默认应用」列表（HKCU）
+    void autoRegisterVideoAssociations()
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) void createWindow()
+    })
+  })
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit()
+  })
+
+  app.on('before-quit', () => {
+    void flushStore()
+  })
+}
+
+// 单实例锁：userData 已经重定向到便携 data/，同一份程序只会有一个实例
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  bootstrap()
+}
