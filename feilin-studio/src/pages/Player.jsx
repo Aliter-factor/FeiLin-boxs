@@ -9,7 +9,7 @@ import { navigate, registerBackHandler, smartBack, useRoute } from '../router';
 import { exitFullscreen, isFullscreen, onFullscreenChange, toggleFullscreen as toggleFs } from '../fullscreen';
 import { castDiscover, castPlay, castStop, isCastSupported } from '../cast';
 import { ANIM_SETS, OPEN_ANIM_IDS, IDLE_ANIM_IDS, FEILIN_LINES } from '../mascot/rig';
-import { cls, clamp, formatTime, timecode, bucketOfTypeName } from '../format';
+import { cls, clamp, formatTime, timecode, bucketOfTypeName, normalizeTitle } from '../format';
 import { FeilinCanvas } from '../components/Feilin';
 import { WindowControls } from '../components/Shell';
 import { Spinner, Toggle, useOutside } from '../components/ui';
@@ -17,6 +17,24 @@ import AiPanel from '../components/AiPanel';
 import { IS_LOW_TIER, IS_MID_TIER } from '../deviceProfile';
 import { findOfflineItem, getOfflineItem, getOfflinePlayback, isHlsUrl } from '../offline';
 import { loadMergedDetail } from '../multisource';
+import {
+  isSameEpisodeName,
+  matchEpisodeIndex,
+  normalizeEpisodeName,
+  parseEpisodeNumber,
+  pickBestLine,
+  probeLineCandidates,
+  qualityLabel,
+} from '../lineQuality';
+import { findHistoryRecord, mapRecordToLines } from '../resume';
+
+function episodeIdentityKey(name, index) {
+  const n = parseEpisodeNumber(name);
+  if (n != null) return `n:${n}`;
+  const t = normalizeEpisodeName(name);
+  if (t) return `t:${t}`;
+  return `i:${index}`;
+}
 
 const VOL_KEY = 'feilin:volume';
 // 安卓 WebView 在 <video> 没有 poster 时会强制画一张“灰色大播放键”默认封面，
@@ -98,6 +116,11 @@ export default function Player() {
   const [playUrl, setPlayUrl] = useState('');
   const [mediaError, setMediaError] = useState('');
   const [nonce, setNonce] = useState(0);
+  // 线路测速结果 / 无感换源状态
+  const [lineHealth, setLineHealth] = useState([]);
+  const [qualityProbing, setQualityProbing] = useState(false);
+  const [switching, setSwitching] = useState(null); // null | { auto, position }
+  const [switchNotice, setSwitchNotice] = useState('');
 
   const [playing, setPlaying] = useState(false);
   const [starting, setStarting] = useState(true);
@@ -183,9 +206,30 @@ export default function Player() {
   const menuRef = useRef(null);
 
   const scrubRef = useRef({ active: false, pct: 0 });
-  const resumeRef = useRef(null); // {lineIndex, epIndex, position}
+  const resumeRef = useRef(null); // {lineIndex, epIndex, position, epName}
   const appliedResumeRef = useRef(false);
   const lastRecordRef = useRef(0);
+  // 无感换源 / 手动换线时保存目标位置，等新线路 loadedmetadata 后校准恢复到同一秒
+  const pendingRestoreRef = useRef(null); // { lineIndex, epIndex, position, wasPlaying, auto, reason, epName }
+  const restoreApplyRef = useRef(null); // 已在新媒体上发起 seek，等待 seeked 校验
+  const restoreTimerRef = useRef(0);
+  const switchNoticeTimerRef = useRef(0);
+  const switchingRef = useRef(null);
+  const silentSwitchRef = useRef(false);
+  // 线路质量探测
+  const qualityResultsRef = useRef([]);
+  const qualityResultsKeyRef = useRef('');
+  const probeRunningKeyRef = useRef('');
+  const autoModeRef = useRef(route.query.auto === '1');
+  const autoOptimizeDoneRef = useRef(false);
+  const manualLineRef = useRef(false);
+  // 自动换源冷却 / 每集次数上限 / 近期失败线路，防止来回乱跳
+  const autoSwitchRef = useRef({ key: '', count: 0, failed: [], cooldownUntil: 0 });
+  const autoAttemptingRef = useRef(false);
+  const stallTimerRef = useRef(0);
+  const waitingRef = useRef(false);
+  const stallEventsRef = useRef({ key: '', times: [] });
+  const phaseRef = useRef('boot');
   const startedRef = useRef(false);
   const playingRef = useRef(false);
   const endedRef = useRef(false);
@@ -251,6 +295,7 @@ export default function Player() {
 
   indexRef.current = { lineIndex, epIndex };
   detailRef.current = detail;
+  phaseRef.current = phase;
   playingRef.current = playing;
   endedRef.current = ended;
   rateRef.current = rate;
@@ -298,6 +343,28 @@ export default function Player() {
     setStarting(true);
     setLevels([]);
     setLevel(-1);
+    // 重置选线 / 无感换源状态
+    autoModeRef.current = route.query.auto === '1';
+    autoOptimizeDoneRef.current = false;
+    manualLineRef.current = false;
+    pendingRestoreRef.current = null;
+    restoreApplyRef.current = null;
+    clearTimeout(restoreTimerRef.current);
+    clearTimeout(switchNoticeTimerRef.current);
+    clearTimeout(stallTimerRef.current);
+    waitingRef.current = false;
+    switchingRef.current = null;
+    silentSwitchRef.current = false;
+    setSwitching(null);
+    setSwitchNotice('');
+    setLineHealth([]);
+    setQualityProbing(false);
+    qualityResultsRef.current = [];
+    qualityResultsKeyRef.current = '';
+    probeRunningKeyRef.current = '';
+    autoSwitchRef.current = { key: '', count: 0, failed: [], cooldownUntil: 0 };
+    autoAttemptingRef.current = false;
+    stallEventsRef.current = { key: '', times: [] };
 
     if (isLocalRoute) {
       if (!localSrc && !localPath) {
@@ -357,15 +424,22 @@ export default function Player() {
         if (!ls.length) {
           setDetailErr('这个片源没有解析出任何播放线路，回详情页换个片源试试。');
         }
-        // resume record
+        // 续播记录：跨线路按「同一集」匹配，不要求原 lineIndex 一致；只有当前打开的就是记录那一集才恢复进度
         try {
           const lib = await api.library.get();
           if (!alive) return;
-          const rec = (lib.history || [])
-            .flatMap((g) => g.items || [])
-            .find((h) => h.siteKey === siteKey && String(h.vodId) === String(vodId) && h.lineIndex === lineIndex && h.epIndex === epIndex);
+          const rec = findHistoryRecord(lib, { siteKey, vodId, title: d.vod_name });
           if (rec && rec.position > 5) {
-            resumeRef.current = { lineIndex: rec.lineIndex, epIndex: rec.epIndex, position: rec.position, duration: rec.duration };
+            const mapped = mapRecordToLines(rec, ls, lineIndex);
+            if (mapped && mapped.lineIndex === lineIndex && mapped.epIndex === epIndex) {
+              resumeRef.current = {
+                lineIndex,
+                epIndex,
+                position: rec.position,
+                duration: rec.duration,
+                epName: ls[lineIndex]?.episodes?.[epIndex]?.name || rec.epName || '',
+              };
+            }
           }
         } catch {
           /* ignore */
@@ -521,13 +595,42 @@ export default function Player() {
         if (res.ok && res.url) {
           setPlayUrl(res.url);
           setPhase('ready');
-        } else {
+        } else if (isOfflineRoute || isLocalRoute) {
           setPhase('error');
+        } else {
+          // 解析失败：先清掉换源恢复状态，再自动尝试下一条可用线路；都不行才报错
+          pendingRestoreRef.current = null;
+          restoreApplyRef.current = null;
+          clearTimeout(restoreTimerRef.current);
+          switchingRef.current = null;
+          silentSwitchRef.current = false;
+          setSwitching(null);
+          const okAlt = await attemptAutoSwitch('换链失败');
+          if (!alive) return;
+          if (!okAlt) {
+            setSwitchNotice('');
+            setPhase('error');
+          }
         }
       } catch (err) {
         if (!alive) return;
         setResolveInfo({ raw: cur.url, ok: false, error: errorText(err), attempts: [] });
-        setPhase('error');
+        if (isOfflineRoute || isLocalRoute) {
+          setPhase('error');
+        } else {
+          pendingRestoreRef.current = null;
+          restoreApplyRef.current = null;
+          clearTimeout(restoreTimerRef.current);
+          switchingRef.current = null;
+          silentSwitchRef.current = false;
+          setSwitching(null);
+          const okAlt = await attemptAutoSwitch('换链失败');
+          if (!alive) return;
+          if (!okAlt) {
+            setSwitchNotice('');
+            setPhase('error');
+          }
+        }
       }
     })();
     return () => {
@@ -640,7 +743,12 @@ export default function Player() {
             /* fallthrough */
           }
         }
-        setMediaError(`视频流加载失败（${data.details || '网络错误'}）。可能是线路失效或网络不稳定。`);
+        const msg = `视频流加载失败（${data.details || '网络错误'}）。可能是线路失效或网络不稳定。`;
+        if (isOfflineRoute || isLocalRoute) {
+          setMediaError(msg);
+          return;
+        }
+        handlePlaybackFailure(msg, '线路异常');
       });
     } else {
       v.src = playUrl;
@@ -794,6 +902,7 @@ export default function Player() {
     lastRecordRef.current = pos;
     const { lineIndex: li, epIndex: ei } = indexRef.current;
     const eps = d.lines?.[li]?.episodes || [];
+    const line = d.lines?.[li];
     api.library
       .record({
         siteKey,
@@ -804,6 +913,9 @@ export default function Player() {
         lineIndex: li,
         epIndex: ei,
         epName: eps[ei]?.name || `第 ${ei + 1} 集`,
+        sourceSiteKey: line?.sourceSiteKey || siteKey,
+        sourceVodId: line?.sourceVodId || vodId,
+        lineName: line?.name || '',
         position: pos,
         duration: dur,
       })
@@ -821,6 +933,314 @@ export default function Player() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recordNow]);
+
+  // ---------------- 线路切换 / 无感换源 / 位置校准 ----------------
+  const finishRestore = useCallback((applied, actualPos) => {
+    clearTimeout(restoreTimerRef.current);
+    restoreApplyRef.current = null;
+    const pr = applied?.pr;
+    if (!pr) return;
+    const d = detailRef.current;
+    const lineName = d?.lines?.[pr.lineIndex]?.name || '';
+    const epLabel = d?.lines?.[pr.lineIndex]?.episodes?.[pr.epIndex]?.name || pr.epName || '';
+    const pos = Number.isFinite(actualPos) ? actualPos : applied.target;
+    const lineText = lineName ? `「${lineName}」` : '';
+    const text = pr.auto
+      ? `${
+          pr.reason === '更流畅线路'
+            ? `已优先选择最流畅线路${lineText}`
+            : pr.reason === '换链失败'
+              ? `已切换到可用线路${lineText}`
+              : `已无感换到${lineText || '更流畅线路'}`
+        }${epLabel ? ` · ${epLabel}` : ''} · ${timecode(pos)}`
+      : `已切换到${lineText || '新线路'}${epLabel ? ` · ${epLabel}` : ''} · ${timecode(pos)}`;
+    silentSwitchRef.current = false;
+    switchingRef.current = null;
+    setSwitching(null);
+    clearTimeout(switchNoticeTimerRef.current);
+    if (pr.auto) {
+      setSwitchNotice(text);
+      switchNoticeTimerRef.current = setTimeout(() => setSwitchNotice(''), 4200);
+    } else {
+      setSwitchNotice('');
+      if (!pr.quiet) toast(text, 'success');
+    }
+    stallEventsRef.current = { key: '', times: [] };
+    waitingRef.current = false;
+    clearTimeout(stallTimerRef.current);
+  }, [toast]);
+
+  const applyPendingRestore = useCallback((v) => {
+    const pr = pendingRestoreRef.current;
+    if (!pr) return false;
+    const { lineIndex: li, epIndex: ei } = indexRef.current;
+    if (pr.lineIndex !== li || pr.epIndex !== ei) return false;
+    pendingRestoreRef.current = null;
+    appliedResumeRef.current = true;
+    lastRecordRef.current = 0;
+    const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+    let target = Number(pr.position) || 0;
+    if (dur && target > dur - 0.5) target = Math.max(0, dur - 0.5);
+    const applied = { target, pr, retried: false };
+    restoreApplyRef.current = applied;
+    try {
+      v.currentTime = target;
+    } catch { /* ignore */ }
+    if (pr.wasPlaying) {
+      const p = v.play();
+      if (p?.catch) p.catch(() => {});
+    } else {
+      try {
+        v.pause();
+      } catch { /* ignore */ }
+    }
+    clearTimeout(restoreTimerRef.current);
+    restoreTimerRef.current = setTimeout(() => {
+      if (restoreApplyRef.current !== applied) return;
+      const vv = videoRef.current;
+      if (!vv) return;
+      finishRestore(applied, vv.currentTime || applied.target);
+    }, 1800);
+    return true;
+  }, [finishRestore]);
+
+  const performLineSwitch = useCallback((targetLine, opts = {}) => {
+    const d = detailRef.current;
+    const v = videoRef.current;
+    if (!d || isOfflineRoute || isLocalRoute) return false;
+    if (pendingRestoreRef.current || restoreApplyRef.current || switchingRef.current) {
+      if (!opts.auto && !opts.silent) toast('正在切换线路，请稍候', 'info');
+      return false;
+    }
+    const { lineIndex: curLi, epIndex: curEi } = indexRef.current;
+    const lines = d.lines || [];
+    const curEp = lines[curLi]?.episodes?.[curEi];
+    if (!curEp || !lines[targetLine]) return false;
+    if (targetLine === curLi) return false;
+    const targetEps = lines[targetLine].episodes || [];
+    if (!targetEps.length) {
+      if (!opts.auto) toast(`「${lines[targetLine]?.name || '该线路'}」没有可播放的剧集`, 'error');
+      return false;
+    }
+    // 只在目标线路里找「同一集」（集名 / 集号对齐）；找不到就拒绝切换
+    const targetEpIdx = matchEpisodeIndex(targetEps, curEp.name, curEi);
+    if (targetEpIdx < 0) {
+      if (!opts.auto) toast(`「${lines[targetLine]?.name || '该线路'}」没有「${curEp.name}」这一集，已保留当前线路`, 'error');
+      return false;
+    }
+    const auto = !!opts.auto;
+    const liveDur = v && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+    const fallbackPos =
+      resumeRef.current && isSameEpisodeName(resumeRef.current.epName, curEp.name) ? resumeRef.current.position || 0 : 0;
+    const position = opts.position != null ? Math.max(0, opts.position) : liveDur ? Math.max(0, v.currentTime || 0) : fallbackPos;
+    const wasPlaying = opts.wasPlaying != null ? !!opts.wasPlaying : v && liveDur ? !v.paused && !v.ended : true;
+    if (v && liveDur && position > 0) {
+      try {
+        recordNow(true, position);
+      } catch { /* ignore */ }
+    }
+    if (auto) {
+      const st = autoSwitchRef.current || { key: '', count: 0, failed: [], cooldownUntil: 0 };
+      st.failed = [...(st.failed || []).filter((x) => x.index !== curLi), { index: curLi, at: Date.now() }];
+      autoSwitchRef.current = st;
+    } else {
+      autoSwitchRef.current = { key: '', count: 0, failed: [], cooldownUntil: 0 };
+    }
+    manualLineRef.current = !auto;
+    autoOptimizeDoneRef.current = true;
+    appliedResumeRef.current = true;
+    lastRecordRef.current = 0;
+    clearTimeout(stallTimerRef.current);
+    waitingRef.current = false;
+    stallEventsRef.current = { key: '', times: [] };
+    try {
+      v?.pause();
+    } catch { /* ignore */ }
+    pendingRestoreRef.current = {
+      lineIndex: targetLine,
+      epIndex: targetEpIdx,
+      position,
+      wasPlaying,
+      auto,
+      reason: opts.reason || '',
+      quiet: !!opts.quiet,
+      epName: curEp.name,
+    };
+    const nextSwitch = { auto, position };
+    switchingRef.current = nextSwitch;
+    silentSwitchRef.current = auto;
+    setSwitching(nextSwitch);
+    if (auto) {
+      setSwitchNotice(`正在无感换源${opts.reason ? `（${opts.reason}）` : ''}… 将保持在 ${timecode(position)}`);
+    } else {
+      setSwitchNotice('');
+    }
+    setCountdown(null);
+    setEnded(false);
+    setMediaError('');
+    setStarting(true);
+    setWaiting(false);
+    if (targetLine !== curLi) setLineIndex(targetLine);
+    if (targetEpIdx !== curEi) setEpIndex(targetEpIdx);
+    return true;
+  }, [isLocalRoute, isOfflineRoute, recordNow, toast]);
+
+  const attemptAutoSwitch = useCallback(async (reason, opts = {}) => {
+    const d = detailRef.current;
+    if (!d || isOfflineRoute || isLocalRoute) return false;
+    if (autoAttemptingRef.current) return true;
+    if (pendingRestoreRef.current || restoreApplyRef.current || switchingRef.current) return false;
+    const lines = d.lines || [];
+    if (lines.length < 2) return false;
+    const { lineIndex: li, epIndex: ei } = indexRef.current;
+    const curEp = lines[li]?.episodes?.[ei];
+    if (!curEp) return false;
+    const epKey = `${siteKey}::${vodId}::${episodeIdentityKey(curEp.name, ei)}`;
+    let st = autoSwitchRef.current;
+    const now = Date.now();
+    if (!st || st.key !== epKey) {
+      st = { key: epKey, count: 0, failed: [], cooldownUntil: 0 };
+      autoSwitchRef.current = st;
+    }
+    if (!opts.ignoreLimits) {
+      if (now < st.cooldownUntil) return false;
+      if (st.count >= 3) return false; // 每集最多自动换源 3 次，避免反复横跳
+    }
+    autoAttemptingRef.current = true;
+    try {
+      const scope = `${siteKey}::${vodId}::${normalizeTitle(d.vod_name) || d.vod_name}`;
+      let results = qualityResultsKeyRef.current === epKey && qualityResultsRef.current?.length ? qualityResultsRef.current : null;
+      if (!results) {
+        results = await probeLineCandidates(lines, curEp, ei, { cacheScope: scope, resolveTimeout: 4500, probeTimeout: 3.5 });
+        qualityResultsRef.current = results;
+        qualityResultsKeyRef.current = epKey;
+        setLineHealth(results);
+      }
+      const recent = Date.now() - 90000;
+      const exclude = [li, ...(st.failed || []).filter((x) => Date.now() - x.at < recent).map((x) => x.index)];
+      let cand = pickBestLine(results, exclude);
+      if (!cand) {
+        // 缓存可能过期：强制重测一次
+        results = await probeLineCandidates(lines, curEp, ei, { cacheScope: scope, force: true, resolveTimeout: 4500, probeTimeout: 3.5 });
+        qualityResultsRef.current = results;
+        qualityResultsKeyRef.current = epKey;
+        setLineHealth(results);
+        cand = pickBestLine(results, exclude);
+      }
+      if (!cand || cand.index === li || cand.epIndex < 0) {
+        st.cooldownUntil = Date.now() + 8000;
+        return false;
+      }
+      const v = videoRef.current;
+      const liveDur = v && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+      const fallbackPos =
+        resumeRef.current && isSameEpisodeName(resumeRef.current.epName, curEp.name) ? resumeRef.current.position || 0 : 0;
+      const pos = liveDur ? Math.max(0, v.currentTime || 0) : fallbackPos;
+      const wasPlaying = liveDur ? !v.paused && !v.ended : true;
+      const switched = performLineSwitch(cand.index, { position: pos, wasPlaying, auto: true, reason, quiet: opts.quiet });
+      if (switched) {
+        st.count += 1;
+        st.cooldownUntil = Date.now() + 9000;
+      }
+      return switched;
+    } catch {
+      st.cooldownUntil = Date.now() + 8000;
+      return false;
+    } finally {
+      autoAttemptingRef.current = false;
+    }
+  }, [isLocalRoute, isOfflineRoute, performLineSwitch, siteKey, vodId]);
+
+  const handlePlaybackFailure = useCallback((msg, reason) => {
+    if (isOfflineRoute || isLocalRoute) {
+      setMediaError(msg);
+      return;
+    }
+    // 失败后清掉本次未完成的恢复状态，允许自动换到下一条线路
+    pendingRestoreRef.current = null;
+    restoreApplyRef.current = null;
+    clearTimeout(restoreTimerRef.current);
+    switchingRef.current = null;
+    silentSwitchRef.current = false;
+    setSwitching(null);
+    clearTimeout(stallTimerRef.current);
+    waitingRef.current = false;
+    attemptAutoSwitch(reason || '线路异常').then((ok) => {
+      if (!ok) {
+        setSwitchNotice('');
+        setMediaError(msg);
+      } else {
+        setMediaError('');
+      }
+    });
+  }, [attemptAutoSwitch, isLocalRoute, isOfflineRoute]);
+
+  // 进入播放页后后台测速当前这一集的所有线路，详情页已测过会直接命中缓存
+  useEffect(() => {
+    if (!detail || detailLoading || isLocalRoute || isOfflineRoute) return;
+    const list = detail.lines || [];
+    if (list.length < 2) {
+      setLineHealth([]);
+      setQualityProbing(false);
+      return;
+    }
+    const cur = list[lineIndex]?.episodes?.[epIndex];
+    if (!cur) return;
+    const epKey = `${siteKey}::${vodId}::${episodeIdentityKey(cur.name, epIndex)}`;
+    if (qualityResultsKeyRef.current === epKey || probeRunningKeyRef.current === epKey) return;
+    let alive = true;
+    probeRunningKeyRef.current = epKey;
+    setQualityProbing(true);
+    const scope = `${siteKey}::${vodId}::${normalizeTitle(detail.vod_name) || detail.vod_name}`;
+    probeLineCandidates(list, cur, epIndex, { cacheScope: scope, resolveTimeout: 4500, probeTimeout: 3.5 })
+      .then((res) => {
+        if (!alive) return;
+        probeRunningKeyRef.current = '';
+        qualityResultsRef.current = res;
+        qualityResultsKeyRef.current = epKey;
+        setLineHealth(res);
+        setQualityProbing(false);
+        const best = pickBestLine(res);
+        if (!best || !autoModeRef.current || manualLineRef.current || autoOptimizeDoneRef.current) return;
+        if (pendingRestoreRef.current || restoreApplyRef.current || switchingRef.current) return;
+        const { lineIndex: li } = indexRef.current;
+        if (best.index === li) {
+          autoOptimizeDoneRef.current = true;
+          return;
+        }
+        const curRes = res.find((r) => r.index === li);
+        if (curRes?.ok && !(best.score > curRes.score + 0.06)) {
+          autoOptimizeDoneRef.current = true;
+          return;
+        }
+        // 已经看了一段就别为了“更快”打断，卡顿时再换
+        const v = videoRef.current;
+        const liveDur = v && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+        const rr = resumeRef.current;
+        const liveTime = liveDur ? v.currentTime || 0 : 0;
+        // 初始选线可能发生在续播 seek 生效之前，不能拿旧线路的 0 秒覆盖续播点；已正常续播后则沿用实际进度
+        const resumePos = rr && isSameEpisodeName(rr.epName, cur.name) ? rr.position || 0 : 0;
+        const curTime = resumePos > 0 && liveTime < resumePos - 0.5 ? resumePos : liveTime;
+        // 非自动优选场景下，已经看了一段就别为了“更快”打断，卡顿时再换；
+        // 从详情页带 auto=1 进入时即使续播到电影中段，也应优先选最流畅线路并原位置恢复
+        if (!autoModeRef.current && appliedResumeRef.current && curTime > 60) {
+          autoOptimizeDoneRef.current = true;
+          return;
+        }
+        autoOptimizeDoneRef.current = true;
+        const wasPlaying = phaseRef.current === 'ready' && liveDur ? !v?.paused && !v?.ended : true;
+        performLineSwitch(best.index, { position: curTime, wasPlaying, auto: true, reason: '更流畅线路', quiet: true });
+      })
+      .catch(() => {
+        if (alive) {
+          probeRunningKeyRef.current = '';
+          setQualityProbing(false);
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [detail, detailLoading, lineIndex, epIndex, siteKey, vodId, isLocalRoute, isOfflineRoute, performLineSwitch]);
 
   // ---------------- controls auto-hide ----------------
   // 仍在片头/片尾区间时，轻点画面可重新唤出跳过提示（停留约 4 秒再隐去）
@@ -984,9 +1404,17 @@ export default function Player() {
   const onLoadedMetadata = () => {
     const v = videoRef.current;
     if (!v) return;
-    const rr = resumeRef.current;
     const { lineIndex: li, epIndex: ei } = indexRef.current;
-    if (rr && !appliedResumeRef.current && rr.lineIndex === li && rr.epIndex === ei) {
+    // 换线路：按切源前保存的时间校准到同一秒（同一集）
+    const pr = pendingRestoreRef.current;
+    if (pr) {
+      if (pr.lineIndex === li && pr.epIndex === ei) {
+        applyPendingRestore(v);
+      }
+      return;
+    }
+    const rr = resumeRef.current;
+    if (rr && !appliedResumeRef.current && isSameEpisodeName(rr.epName, epName)) {
       appliedResumeRef.current = true;
       const dur = Number.isFinite(v.duration) ? v.duration : 0;
       if (rr.position > 5 && (!dur || rr.position < dur - 8)) {
@@ -1041,10 +1469,35 @@ export default function Player() {
 
   const goEp = useCallback((nextEp, nextLine) => {
     if (!detailRef.current) return;
-    const li = nextLine != null ? nextLine : indexRef.current.lineIndex;
+    const curLi = indexRef.current.lineIndex;
+    const li = nextLine != null ? nextLine : curLi;
+    if (nextLine != null && nextLine !== curLi) {
+      // 换线路：保留同一集 + 同一播放时间，目标线路没有这一集就拒绝切换
+      const ok = performLineSwitch(li, { auto: false });
+      if (ok) {
+        setDrawer(null);
+        setMenu(null);
+      }
+      return;
+    }
     const eps = detailRef.current.lines?.[li]?.episodes || [];
     if (!eps[nextEp]) return;
     recordNow(true);
+    // 手动切集：取消未完成的换源恢复，避免把旧集的进度带到新集
+    pendingRestoreRef.current = null;
+    restoreApplyRef.current = null;
+    clearTimeout(restoreTimerRef.current);
+    clearTimeout(stallTimerRef.current);
+    waitingRef.current = false;
+    stallEventsRef.current = { key: '', times: [] };
+    switchingRef.current = null;
+    silentSwitchRef.current = false;
+    setSwitching(null);
+    setSwitchNotice('');
+    autoSwitchRef.current = { key: '', count: 0, failed: [], cooldownUntil: 0 };
+    autoOptimizeDoneRef.current = !autoModeRef.current;
+    if (autoModeRef.current) manualLineRef.current = false;
+    resumeRef.current = null;
     appliedResumeRef.current = true; // never auto-resume on manual episode switch
     lastRecordRef.current = 0;
     setCountdown(null);
@@ -1052,9 +1505,45 @@ export default function Player() {
     setDrawer(null);
     setMenu(null);
     setMediaError('');
-    if (li !== indexRef.current.lineIndex) setLineIndex(li);
+    if (li !== curLi) setLineIndex(li);
     setEpIndex(nextEp);
-  }, [recordNow]);
+  }, [recordNow, performLineSwitch]);
+
+  // 卡顿检测：持续缓冲约 3.4 秒，或 30 秒内反复缓冲 2 次，就尝试无感换到更流畅的线路
+  const armStallSwitch = () => {
+    if (isOfflineRoute || isLocalRoute) return;
+    if (switchingRef.current || pendingRestoreRef.current || restoreApplyRef.current) return;
+    const d = detailRef.current;
+    if (!d || (d.lines || []).length < 2) return;
+    if (scrubRef.current.active || ffRef.current.active) return;
+    const { lineIndex: li, epIndex: ei } = indexRef.current;
+    const cur = d.lines?.[li]?.episodes?.[ei];
+    if (!cur) return;
+    const key = `${siteKey}::${vodId}::${episodeIdentityKey(cur.name, ei)}`;
+    const se = stallEventsRef.current;
+    if (se.key !== key) {
+      se.key = key;
+      se.times = [];
+    }
+    const now = Date.now();
+    se.times = se.times.filter((t) => now - t < 30000);
+    se.times.push(now);
+    waitingRef.current = true;
+    const delay = se.times.length >= 2 ? 1900 : 3400;
+    clearTimeout(stallTimerRef.current);
+    stallTimerRef.current = setTimeout(() => {
+      if (!waitingRef.current) return;
+      const vv = videoRef.current;
+      if (!vv || vv.ended || scrubRef.current.active) return;
+      if (phaseRef.current !== 'ready') return;
+      if (vv.paused && !playingRef.current) return;
+      void attemptAutoSwitch(se.times.length >= 2 ? '连续缓冲' : '播放卡顿');
+    }, delay);
+  };
+  const clearStallSwitch = () => {
+    waitingRef.current = false;
+    clearTimeout(stallTimerRef.current);
+  };
 
   // ---------------- 跳过片头 / 片尾 ----------------
   const hideSkipCue = useCallback(() => {
@@ -1641,6 +2130,26 @@ export default function Player() {
   const onVideoSeeked = () => {
     const v = videoRef.current;
     if (!v) return;
+    // 换源后的位置校准：seeked 时核对是否落在目标秒数，偏差超过 2 秒补一次校正
+    const ra = restoreApplyRef.current;
+    if (ra) {
+      const cur = v.currentTime || 0;
+      // 长片允许 2 秒内的关键帧误差；目标本身在片头几秒时收紧到 0.4 秒，避免误把 0 秒当成功
+      const tolerance = Math.min(2, Math.max(0.4, ra.target * 0.02));
+      if (Math.abs(cur - ra.target) > tolerance && !ra.retried) {
+        ra.retried = true;
+        try {
+          v.currentTime = ra.target;
+        } catch { /* ignore */ }
+        return;
+      }
+      if (!ra.pr.wasPlaying) {
+        try {
+          v.pause();
+        } catch { /* ignore */ }
+      }
+      finishRestore(ra, cur);
+    }
     scrubBusyRef.current = false;
     clearTimeout(scrubSafetyRef.current);
     scrubSafetyRef.current = 0;
@@ -2210,11 +2719,16 @@ export default function Player() {
   }, [toast]);
 
   const attempts = resolveInfo?.attempts || [];
+  const bestLineIndex = useMemo(() => {
+    const b = pickBestLine(lineHealth);
+    return b && b.ok ? b.index : -1;
+  }, [lineHealth]);
 
   const overlayErr = detailErr || (phase === 'error' ? resolveInfo?.error || '解析接口没能换出可播放的地址' : '');
+  const autoSwitching = !!(switching && switching.auto);
   // 起播 / 缓冲：与加载、解析一致，盖一层菲林动画浮层（手机上也能复用，不会露出片源的占位帧）
   const bufferingNow =
-    phase === 'ready' && (starting || waiting) && !ended && !mediaError && !overlayErr && !detailLoading;
+    phase === 'ready' && (starting || waiting) && !ended && !mediaError && !overlayErr && !detailLoading && !autoSwitching;
   const [bufferOverlay, setBufferOverlay] = useState(false);
   useEffect(() => {
     if (!bufferingNow) {
@@ -2230,7 +2744,7 @@ export default function Player() {
   const stageOverlay =
     detailLoading ||
     phase === 'boot' ||
-    phase === 'resolving' ||
+    (phase === 'resolving' && !autoSwitching) ||
     Boolean(detailErr) ||
     Boolean(overlayErr) ||
     Boolean(mediaError) ||
@@ -2266,10 +2780,12 @@ export default function Player() {
           style={brightness !== 1 ? { filter: `brightness(${brightness.toFixed(3)})` } : undefined}
           onLoadedMetadata={onLoadedMetadata}
           onCanPlay={() => {
+            clearStallSwitch();
             setStarting(false);
             setWaiting(false);
           }}
           onPlaying={() => {
+            clearStallSwitch();
             startedRef.current = true;
             setPlaying(true);
             setWaiting(false);
@@ -2284,7 +2800,14 @@ export default function Player() {
             clearTimeout(idleTimerRef.current);
             if (startedRef.current && !endedRef.current && phase === 'ready') recordNow(false);
           }}
-          onWaiting={() => setWaiting(true)}
+          onWaiting={() => {
+            setWaiting(true);
+            armStallSwitch();
+          }}
+          onStalled={() => {
+            setWaiting(true);
+            armStallSwitch();
+          }}
           onSeeked={onVideoSeeked}
           onEnded={onEnded}
           onError={() => {
@@ -2306,7 +2829,7 @@ export default function Player() {
                   `无法播放这个本地视频（${reason}）。内置播放器支持 MP4（H.264/AAC）、WebM、MOV 等格式；若文件是 MKV / AVI / RMVB 等编码，请先转码为 MP4 再打开。`
                 );
               } else {
-                setMediaError(`视频解码或加载失败（${v.error.message || '未知错误'}）。`);
+                handlePlaybackFailure(`视频解码或加载失败（${v.error.message || '未知错误'}）。`, '线路异常');
               }
             }
           }}
@@ -2315,6 +2838,13 @@ export default function Player() {
           <div className="player-vignette" aria-hidden="true" />
         )}
       </div>
+
+      {switchNotice && (autoSwitching || !switching) && (
+        <div className={cls('auto-switch-bar', autoSwitching && 'is-busy')} role="status" aria-live="polite">
+          <span className="auto-switch-dot" aria-hidden="true" />
+          <span>{switchNotice}</span>
+        </div>
+      )}
 
       {/* ---------- top bar ---------- */}
       <header className="player-top">
@@ -2479,7 +3009,7 @@ export default function Player() {
         </div>
       )}
 
-      {!detailLoading && !detailErr && phase === 'resolving' && (
+      {!detailLoading && !detailErr && phase === 'resolving' && !autoSwitching && (
         <div className="player-overlay">
           <FeilinCanvas height={150} mood="buffer" anim="auto" interactive={false} followPointer={false} />
           <h2>正在换出放映拷贝…</h2>
@@ -2686,20 +3216,37 @@ export default function Player() {
               </div>
               {lines.length > 1 && (
                 <div className="drawer-lines">
-                  {lines.map((l, i) => (
-                    <button
-                      key={i}
-                      type="button"
-                      className={cls('fchip', i === lineIndex && 'is-active')}
-                      onClick={() => {
-                        const eps = l.episodes || [];
-                        if (!eps.length) return;
-                        goEp(i === lineIndex ? epIndex : Math.min(epIndex, eps.length - 1), i);
-                      }}
-                    >
-                      {l.name || `线路 ${i + 1}`} <em>{l.episodes?.length || 0}</em>
-                    </button>
-                  ))}
+                  {lines.map((l, i) => {
+                    const q = lineHealth[i];
+                    const ql = q ? qualityLabel(q) : null;
+                    const isBest = bestLineIndex === i && q?.ok;
+                    return (
+                      <button
+                        key={i}
+                        type="button"
+                        className={cls('fchip', i === lineIndex && 'is-active', isBest && 'is-best', q && !q.ok && 'is-fail')}
+                        title={q?.ok ? `首字节 ${Math.round(q.ms || 0)}ms${q.speed ? ` · ${(q.speed / 1024).toFixed(0)}KB/s` : ''}` : q?.error || ''}
+                        onClick={() => {
+                          if (i === lineIndex) {
+                            setDrawer(null);
+                            return;
+                          }
+                          const ok = performLineSwitch(i, { auto: false });
+                          if (ok) setDrawer(null);
+                        }}
+                      >
+                        {l.name || `线路 ${i + 1}`}
+                        {isBest ? (
+                          <span className="line-quality is-best">推荐</span>
+                        ) : ql ? (
+                          <span className={cls('line-quality', `is-${ql.tone}`)}>{ql.text}</span>
+                        ) : qualityProbing ? (
+                          <span className="line-quality is-probing">检测中</span>
+                        ) : null}
+                        <em>{l.episodes?.length || 0}</em>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
               <div className="drawer-eps-meta">
@@ -2758,23 +3305,40 @@ export default function Player() {
                   <div className="drawer-lines">
                     {lines.map((l, i) => {
                       const leps = l.episodes || [];
+                      const q = lineHealth[i];
+                      const ql = q ? qualityLabel(q) : null;
+                      const isBest = bestLineIndex === i && q?.ok;
                       return (
                         <button
                           key={i}
                           type="button"
-                          className={cls('fchip', i === lineIndex && 'is-active')}
+                          className={cls('fchip', i === lineIndex && 'is-active', isBest && 'is-best', q && !q.ok && 'is-fail')}
                           disabled={!leps.length}
+                          title={q?.ok ? `首字节 ${Math.round(q.ms || 0)}ms${q.speed ? ` · ${(q.speed / 1024).toFixed(0)}KB/s` : ''}` : q?.error || ''}
                           onClick={() => {
                             if (!leps.length) return;
-                            if (i === lineIndex) { setDrawer(null); return; }
-                            goEp(Math.min(epIndex, leps.length - 1), i);
+                            if (i === lineIndex) {
+                              setDrawer(null);
+                              return;
+                            }
+                            const ok = performLineSwitch(i, { auto: false });
+                            if (ok) setDrawer(null);
                           }}
                         >
-                          {l.name || `线路 ${i + 1}`} <em>{leps.length}</em>
+                          {l.name || `线路 ${i + 1}`}
+                          {isBest ? (
+                            <span className="line-quality is-best">推荐</span>
+                          ) : ql ? (
+                            <span className={cls('line-quality', `is-${ql.tone}`)}>{ql.text}</span>
+                          ) : qualityProbing ? (
+                            <span className="line-quality is-probing">检测中</span>
+                          ) : null}
+                          <em>{leps.length}</em>
                         </button>
                       );
                     })}
                   </div>
+                  <p className="info-lines-tip">换线路会保持同一集与当前播放时间；目标线路缺少这一集时不会切换。</p>
                 </div>
               )}
               <dl className="info-list">
@@ -2782,6 +3346,19 @@ export default function Player() {
                 <div><dt>剧集</dt><dd>{epName}（{epIndex + 1}/{episodes.length || 1}）</dd></div>
                 <div><dt>片源</dt><dd>{detail?.siteName || '—'}</dd></div>
                 <div><dt>线路</dt><dd>{currentLine?.name || '默认线路'}</dd></div>
+                <div>
+                  <dt>线路状态</dt>
+                  <dd>
+                    {qualityProbing && !lineHealth[lineIndex]
+                      ? '正在测速…'
+                      : lineHealth[lineIndex]
+                        ? `${qualityLabel(lineHealth[lineIndex]).text}${lineHealth[lineIndex].ok ? ` · 首字节 ${Math.round(lineHealth[lineIndex].ms || 0)}ms${lineHealth[lineIndex].speed ? ` · ${(lineHealth[lineIndex].speed / 1024).toFixed(0)}KB/s` : ''}` : ''}`
+                        : '—'}
+                    {bestLineIndex >= 0 && bestLineIndex !== lineIndex
+                      ? ` · 推荐「${lines[bestLineIndex]?.name || `线路 ${bestLineIndex + 1}`}」`
+                      : ''}
+                  </dd>
+                </div>
                 <div><dt>换链方式</dt><dd>{resolveInfo?.direct ? '原始直链' : resolveInfo?.parseName ? `解析：${resolveInfo.parseName}` : '—'} · {resolveInfo?.ms ?? 0}ms</dd></div>
                 <div><dt>清晰度</dt><dd>{levels.length ? `${levels.length} 档自适应（当前 ${level < 0 ? '自动' : levels[level]?.name || level}）` : '单一码率'}</dd></div>
                 <div className="info-url"><dt>播放地址</dt><dd title={playUrl}>{playUrl || '—'}</dd></div>

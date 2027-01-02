@@ -19,6 +19,7 @@ import type {
   LiveResult,
   LiveResolved,
   LiveHealth,
+  MediaProbeResult,
   PlayerInfo,
   ParseInfo,
   ParseResult,
@@ -155,6 +156,14 @@ const api = {
       options?: { timeout?: number; force?: boolean }
     ): Promise<Record<string, LiveHealth>> => ipcRenderer.invoke(IPC.liveProbe, urls, options),
     clearHealth: (): Promise<Record<string, LiveHealth>> => ipcRenderer.invoke(IPC.liveClearHealth)
+  },
+
+  media: {
+    /** 点播线路测速：返回每个地址的连通性、首字节耗时与吞吐 */
+    probe: (
+      urls: string[],
+      options?: { timeout?: number; maxBytes?: number }
+    ): Promise<Record<string, MediaProbeResult>> => ipcRenderer.invoke(IPC.mediaProbe, urls, options)
   },
 
   library: {

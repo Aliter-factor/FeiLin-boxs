@@ -64,6 +64,9 @@ export const IPC = {
   liveProbe: 'live:probe',
   liveClearHealth: 'live:clear-health',
 
+  /** 探测点播线路地址的响应速度/可用性（用于优先选最流畅片源） */
+  mediaProbe: 'media:probe',
+
   libraryGet: 'library:get',
   libraryToggleFavorite: 'library:toggle-favorite',
   libraryRemoveFavorite: 'library:remove-favorite',

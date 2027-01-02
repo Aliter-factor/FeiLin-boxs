@@ -104,6 +104,21 @@ export interface ParseTestResult {
   error?: string
 }
 
+/** 一条视频地址的连通性与速度探测结果（点播选线 / 卡顿换源用） */
+export interface MediaProbeResult {
+  ok: boolean
+  /** 首字节耗时(ms) */
+  ms: number
+  /** 首段实测吞吐(bytes/s) */
+  speed?: number
+  /** 本次采样读到的字节数 */
+  bytes?: number
+  kind?: 'hls' | 'file'
+  status?: number
+  contentType?: string
+  error?: string
+}
+
 
 export interface LiveSource {
   name: string
@@ -321,6 +336,10 @@ export interface HistoryItem {
   /** 总时长秒数，直播或未知时为 0 */
   duration: number
   updatedAt: number
+  /** 记录播放时所在线路的原始站点 / 影片 id / 线路名，方便换源后找回同一片源 */
+  sourceSiteKey?: string
+  sourceVodId?: string
+  lineName?: string
 }
 
 /**

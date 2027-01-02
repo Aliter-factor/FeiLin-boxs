@@ -23,6 +23,7 @@ import { listHomeSections, clearHomeCache } from '../../src/main/services/home'
 import { clearLiveCache, loadLive } from '../../src/main/services/live'
 import { resolveRoomUrl } from '../../src/main/services/streamResolve'
 import { clearHealth, getHealth, probeLines } from '../../src/main/services/liveHealth'
+import { probeMedia } from '../../src/main/services/mediaProbe'
 import {
   clearFavorites,
   clearHistory,
@@ -313,6 +314,11 @@ export const mobileApi = {
     probe: async (urls: string[], options?: { timeout?: number; force?: boolean }) =>
       probeLines(Array.isArray(urls) ? urls : [], options ?? {}),
     clearHealth: async () => clearHealth()
+  },
+
+  media: {
+    probe: async (urls: string[], options?: { timeout?: number; maxBytes?: number }) =>
+      probeMedia(Array.isArray(urls) ? urls : [], options ?? {})
   },
 
   library: {

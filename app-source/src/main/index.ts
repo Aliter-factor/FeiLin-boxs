@@ -9,6 +9,7 @@ import { browseCategory, clearCategoryCache, listCategories } from './services/c
 import { clearHomeCache, listHomeSections } from './services/home'
 import { clearLiveCache, loadLive } from './services/live'
 import { clearHealth, getHealth, probeLines } from './services/liveHealth'
+import { probeMedia } from './services/mediaProbe'
 import { headersFor, resolveRoomUrl } from './services/streamResolve'
 import {
   clearFavorites,
@@ -328,6 +329,11 @@ function registerIpc(): void {
     probeLines(Array.isArray(urls) ? urls : [], options ?? {})
   )
   ipcMain.handle(IPC.liveClearHealth, () => clearHealth())
+  ipcMain.handle(
+    IPC.mediaProbe,
+    (_e, urls: string[], options?: { timeout?: number; maxBytes?: number }) =>
+      probeMedia(Array.isArray(urls) ? urls : [], options ?? {})
+  )
 
   ipcMain.handle(IPC.libraryGet, () => getLibrary())
   ipcMain.handle(IPC.libraryToggleFavorite, (_e, input: Omit<FavoriteItem, 'addedAt'>) =>

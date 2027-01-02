@@ -10,9 +10,12 @@ import { EmptyState, ErrorState, Poster, Spinner } from '../components/ui';
 import { listOfflineItems } from '../offline';
 import { cancelAllDownloadTasks, enqueueEpisodeDownloads, useDownloads } from '../downloads';
 import { invalidateMergedDetail, loadMergedDetail, storeSourceGroup } from '../multisource';
+import { pickBestLine, probeLineCandidates, qualityLabel } from '../lineQuality';
+import { findHistoryRecord, mapRecordToLines } from '../resume';
 
-function watchHref({ siteKey, vodId, name, pic, lineIndex, epIndex }) {
+function watchHref({ siteKey, vodId, name, pic, lineIndex, epIndex, auto }) {
   const q = new URLSearchParams({ line: String(lineIndex), ep: String(epIndex), name: name || '', pic: pic || '' });
+  if (auto) q.set('auto', '1');
   return `/watch/${encodeURIComponent(siteKey)}/${encodeURIComponent(String(vodId))}?${q.toString()}`;
 }
 
@@ -40,6 +43,10 @@ export default function Detail() {
   const [dlOpen, setDlOpen] = useState(false);
   const [dlSel, setDlSel] = useState(() => new Set());
   const [offlineItems, setOfflineItems] = useState([]);
+  const [lineHealth, setLineHealth] = useState([]);
+  const [qualityProbing, setQualityProbing] = useState(false);
+  const userPickedLineRef = useRef(false);
+  const qualityRunRef = useRef(0);
   const epGridRef = useRef(null);
   const { tasks: dlTasks } = useDownloads();
 
@@ -70,12 +77,15 @@ export default function Detail() {
       const lines = d.lines || [];
       // pick line from saved history if present
       let li = 0;
+      let recRaw = null;
       try {
         const lib = await api.library.get();
-        const rec = (lib.history || []).map((g) => g.items[0]).find((h) => h.siteKey === siteKey && String(h.vodId) === String(vodId));
-        if (rec) {
-          setRecord(rec);
-          if (Number.isInteger(rec.lineIndex) && lines[rec.lineIndex]?.episodes?.length) li = rec.lineIndex;
+        recRaw = findHistoryRecord(lib, { siteKey, vodId, title: d.vod_name });
+        if (recRaw) {
+          setRecord(recRaw);
+          const mapped = mapRecordToLines(recRaw, lines, 0);
+          if (mapped && lines[mapped.lineIndex]?.episodes?.length) li = mapped.lineIndex;
+          else if (Number.isInteger(recRaw.lineIndex) && lines[recRaw.lineIndex]?.episodes?.length) li = recRaw.lineIndex;
         } else {
           setRecord(null);
         }
@@ -105,6 +115,10 @@ export default function Detail() {
     setAltsOpen(false);
     setDlOpen(false);
     setDlSel(new Set());
+    setLineHealth([]);
+    setQualityProbing(false);
+    userPickedLineRef.current = false;
+    qualityRunRef.current += 1;
   }, [siteKey, vodId]);
 
   useEffect(() => {
@@ -119,7 +133,7 @@ export default function Detail() {
       .get()
       .then((lib) => {
         if (!alive) return;
-        const rec = (lib.history || []).map((g) => g.items[0]).find((h) => h.siteKey === siteKey && String(h.vodId) === String(vodId));
+        const rec = findHistoryRecord(lib, { siteKey, vodId, title: detail.vod_name });
         setRecord(rec || null);
         setFav((lib.favorites || []).some((f) => f.siteKey === siteKey && String(f.vodId) === String(vodId)));
       })
@@ -211,9 +225,61 @@ export default function Detail() {
 
   const resume = useMemo(() => {
     if (!record) return null;
-    if (record.lineIndex === lineIndex && episodes[record.epIndex]) return record;
-    return null;
-  }, [record, lineIndex, episodes]);
+    const mapped = mapRecordToLines(record, lines, lineIndex);
+    if (!mapped || mapped.lineIndex !== lineIndex || !episodes[mapped.epIndex]) return null;
+    return mapped;
+  }, [record, lines, lineIndex, episodes]);
+
+  const bestLine = useMemo(() => pickBestLine(lineHealth), [lineHealth]);
+
+  // 自动探测各线路当前集的流畅度，优先选中测速最快且可播的线路
+  useEffect(() => {
+    if (!detail || loading) return;
+    const list = detail.lines || [];
+    if (list.length < 2) {
+      setLineHealth([]);
+      setQualityProbing(false);
+      return;
+    }
+    const run = ++qualityRunRef.current;
+    const targetLineIndex = lineIndex < list.length ? lineIndex : 0;
+    const targetLine = list[targetLineIndex];
+    const mappedResume = mapRecordToLines(record, list, targetLineIndex);
+    const targetEpIndex =
+      mappedResume && mappedResume.lineIndex === targetLineIndex && targetLine?.episodes?.[mappedResume.epIndex]
+        ? mappedResume.epIndex
+        : 0;
+    const targetEp = targetLine?.episodes?.[targetEpIndex];
+    if (!targetEp) {
+      setLineHealth([]);
+      setQualityProbing(false);
+      return;
+    }
+    let alive = true;
+    setQualityProbing(true);
+    const scope = `${siteKey}::${vodId}::${normalizeTitle(detail.vod_name) || detail.vod_name}`;
+    probeLineCandidates(list, targetEp, targetEpIndex, {
+      cacheScope: scope,
+      resolveTimeout: 4500,
+      probeTimeout: 3.5,
+    })
+      .then((res) => {
+        if (!alive || qualityRunRef.current !== run) return;
+        setLineHealth(res);
+        setQualityProbing(false);
+        const best = pickBestLine(res);
+        if (best && best.epIndex >= 0 && !userPickedLineRef.current) {
+          setLineIndex((cur) => (best.index !== cur && list[best.index]?.episodes?.length ? best.index : cur));
+        }
+      })
+      .catch(() => {
+        if (alive && qualityRunRef.current === run) setQualityProbing(false);
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail, loading, siteKey, vodId]);
 
   const filteredEps = useMemo(() => {
     const kw = epQuery.trim().toLowerCase();
@@ -225,7 +291,7 @@ export default function Detail() {
   const chunks = Math.ceil(filteredEps.length / CHUNK);
   const visibleEps = epQuery.trim() ? filteredEps : filteredEps.slice(chunk * CHUNK, chunk * CHUNK + CHUNK);
 
-  const goWatch = (epIdx, li = lineIndex) => {
+  const goWatch = (epIdx, li = lineIndex, auto = false) => {
     const ep = lines[li]?.episodes?.[epIdx];
     if (!ep) {
       toast('这个线路没有可播放的剧集', 'error');
@@ -239,13 +305,14 @@ export default function Detail() {
         pic: detail.vod_pic,
         lineIndex: li,
         epIndex: epIdx,
+        auto: auto && !userPickedLineRef.current,
       })
     );
   };
 
   const primaryPlay = () => {
-    if (resume) goWatch(resume.epIndex, resume.lineIndex);
-    else goWatch(0);
+    if (resume) goWatch(resume.epIndex, resume.lineIndex, true);
+    else goWatch(0, lineIndex, true);
   };
 
   const toggleFav = async () => {
@@ -414,7 +481,7 @@ export default function Detail() {
               <Icon name="play" size={17} /> {resume ? '从头播放本集' : '立即播放'}
             </button>
             {resume && (
-              <button type="button" className="btn btn-amber-ghost btn-lg" onClick={() => goWatch(resume.epIndex, resume.lineIndex)}>
+              <button type="button" className="btn btn-amber-ghost btn-lg" onClick={() => goWatch(resume.epIndex, resume.lineIndex, true)}>
                 <Icon name="clock" size={16} />
                 继续观看 · {resume.epName} {formatTime(resume.position)}
               </button>
@@ -455,7 +522,7 @@ export default function Detail() {
           </div>
           {record && !resume && (
             <p className="detail-resume-hint">
-              <Icon name="info" size={14} /> 你在「{record.siteName}」看过 {record.epName}（看到 {formatTime(record.position)}），它在这条线路里，切到对应线路即可继续。
+              <Icon name="info" size={14} /> 你在「{record.siteName}」看过 {record.epName}（看到 {formatTime(record.position)}），当前线路暂未找到这一集，可以先选集或换个片源继续。
             </p>
           )}
         </div>
@@ -510,6 +577,7 @@ export default function Detail() {
             <span className="lines-sub">
               共 {lines.length} 条线路 · 当前线路 {episodes.length} 集
               {currentLine?.name ? ` · ${currentLine.name}` : ''}
+              {qualityProbing ? ' · 正在检测最流畅线路…' : bestLine ? ` · 已优先选择 ${lines[bestLine.index]?.name || '最流畅线路'}` : ''}
             </span>
           </div>
           {episodes.length > 12 && (
@@ -550,24 +618,47 @@ export default function Detail() {
         {lines.length > 0 && (
           <>
             <div className="line-tabs" role="tablist" aria-label="播放线路">
-              {lines.map((l, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  role="tab"
-                  aria-selected={i === lineIndex}
-                  className={cls('line-tab', i === lineIndex && 'is-active')}
-                  onClick={() => {
-                    setLineIndex(i);
-                    setChunk(0);
-                  }}
-                >
-                  <span className="line-tab-name">{l.name || `线路 ${i + 1}`}</span>
-                  <em>{l.episodes?.length || 0} 集</em>
-                  {record && record.lineIndex === i && <i className="line-dot" title="上次看到这里" />}
-                </button>
-              ))}
+              {lines.map((l, i) => {
+                const q = lineHealth[i];
+                const ql = q ? qualityLabel(q) : null;
+                const isBest = bestLine && bestLine.index === i && lines.length > 1;
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    role="tab"
+                    aria-selected={i === lineIndex}
+                    className={cls('line-tab', i === lineIndex && 'is-active', isBest && 'is-best', q && !q.ok && 'is-fail')}
+                    onClick={() => {
+                      userPickedLineRef.current = true;
+                      setLineIndex(i);
+                      setChunk(0);
+                    }}
+                    title={q?.ok ? `首字节 ${Math.round(q.ms || 0)}ms${q.speed ? ` · ${(q.speed / 1024).toFixed(0)}KB/s` : ''}` : q?.error || ''}
+                  >
+                    <span className="line-tab-name">{l.name || `线路 ${i + 1}`}</span>
+                    {isBest ? (
+                      <span className="line-quality is-best">最流畅</span>
+                    ) : ql ? (
+                      <span className={cls('line-quality', `is-${ql.tone}`)}>{qualityProbing && !q ? '检测中' : ql.text}</span>
+                    ) : qualityProbing ? (
+                      <span className="line-quality is-probing">检测中</span>
+                    ) : null}
+                    <em>{l.episodes?.length || 0} 集</em>
+                    {resume && resume.lineIndex === i && <i className="line-dot" title="上次看到这里" />}
+                  </button>
+                );
+              })}
             </div>
+            {lines.length > 1 && (
+              <p className="line-quality-tip">
+                {qualityProbing
+                  ? '正在测速并优先选择最流畅的片源，检测完成后自动切到最快的线路。'
+                  : bestLine
+                    ? `已优先选择最流畅线路「${lines[bestLine.index]?.name || ''}」；播放卡顿时会自动换源，并按同一集、同一播放时间续播。`
+                    : '线路测速暂未完成，可按需手动切换；播放卡顿时会自动尝试备用线路并保持播放进度。'}
+              </p>
+            )}
 
             {/* 本片下载进度（队列跨页面共享，离开详情页任务也会继续） */}
             {(activeVodTasks.length > 0 || errorVodTasks.length > 0) && (
@@ -810,7 +901,7 @@ export default function Detail() {
             <Icon name="play" size={17} /> {resume ? '从头播放' : '立即播放'}
           </button>
           {resume && (
-            <button type="button" className="m-detail-continue" onClick={() => goWatch(resume.epIndex, resume.lineIndex)}>
+            <button type="button" className="m-detail-continue" onClick={() => goWatch(resume.epIndex, resume.lineIndex, true)}>
               <Icon name="clock" size={15} /> 继续 {formatTime(resume.position)}
             </button>
           )}
