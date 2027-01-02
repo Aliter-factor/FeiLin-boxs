@@ -6,6 +6,7 @@ import { hrefOf, navigate, useRoute } from '../router';
 import { cls, normalizeTitle, bucketOfTypeName, scoreOf, yearOf } from '../format';
 import { EmptyState, ErrorState, PosterCard, Segmented, SelectMenu, SkeletonGrid, Spinner } from '../components/ui';
 import { IS_LOW_TIER } from '../deviceProfile';
+import { storeSourceGroup } from '../multisource';
 
 const AREAS = ['大陆', '香港', '台湾', '美国', '韩国', '日本', '英国', '法国', '泰国', '印度'];
 const CURRENT_YEAR = new Date().getFullYear();
@@ -279,22 +280,8 @@ export default function Browse() {
     const s = src || g.rep;
     if (!s) return;
     if (g.sources.length > 1) {
-      try {
-        sessionStorage.setItem(
-          `feilin:alts:${s.siteKey}::${s.vodId}`,
-          JSON.stringify({
-            name: g.name,
-            sources: g.sources.map((x) => ({
-              siteKey: x.siteKey,
-              siteName: x.siteName,
-              vodId: x.vodId,
-              remarks: x.remarks,
-            })),
-          })
-        );
-      } catch {
-        /* ignore */
-      }
+      // 把整组片源写到每个片源键下，详情页和播放器都能合并成多条可播线路
+      storeSourceGroup(g.sources, g.name);
     }
     navigate(`/detail/${encodeURIComponent(s.siteKey)}/${encodeURIComponent(String(s.vodId))}`);
   };

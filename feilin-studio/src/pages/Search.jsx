@@ -6,6 +6,7 @@ import { navigate, useRoute } from '../router';
 import { bucketOfTypeName, cls, formatTime, normalizeTitle, scoreOf, yearOf } from '../format';
 import { buildTitleSuggestions, expandQueries, preprocessQuery } from '../searchUtil';
 import { EmptyState, ErrorState, Hi, PosterCard, Segmented, SelectMenu, SkeletonGrid, Spinner, useOutside } from '../components/ui';
+import { storeSourceGroup } from '../multisource';
 
 const RECENT_KEY = 'feilin:recent-searches';
 const HOT_FALLBACK = ['流浪地球', '庆余年', '三体', '繁花', '哪吒', '奥本海默', '疯狂动物城', '沙丘'];
@@ -497,17 +498,7 @@ export default function Search() {
   const openGroup = (g, src) => {
     const s = src || g.sources[0];
     if (!s) return;
-    try {
-      sessionStorage.setItem(
-        `feilin:alts:${s.siteKey}::${s.vodId}`,
-        JSON.stringify({
-          name: g.name,
-          sources: g.sources.map((x) => ({ siteKey: x.siteKey, siteName: x.siteName, vodId: x.vodId, remarks: x.remarks })),
-        })
-      );
-    } catch {
-      /* ignore */
-    }
+    if (g.sources.length > 1) storeSourceGroup(g.sources, g.name);
     navigate(`/detail/${encodeURIComponent(s.siteKey)}/${encodeURIComponent(String(s.vodId))}`);
   };
 

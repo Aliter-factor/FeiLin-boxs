@@ -16,6 +16,7 @@ import { Spinner, Toggle, useOutside } from '../components/ui';
 import AiPanel from '../components/AiPanel';
 import { IS_LOW_TIER, IS_MID_TIER } from '../deviceProfile';
 import { findOfflineItem, getOfflineItem, getOfflinePlayback, isHlsUrl } from '../offline';
+import { loadMergedDetail } from '../multisource';
 
 const VOL_KEY = 'feilin:volume';
 // 安卓 WebView 在 <video> 没有 poster 时会强制画一张“灰色大播放键”默认封面，
@@ -349,7 +350,7 @@ export default function Player() {
 
     (async () => {
       try {
-        const d = await api.detail.get(siteKey, vodId);
+        const d = await loadMergedDetail(siteKey, vodId);
         if (!alive) return;
         setDetail(d);
         const ls = d.lines || [];
@@ -865,8 +866,7 @@ export default function Player() {
     clearTimeout(lockUiTimerRef.current);
     // 解锁按钮只短暂显示 1.8 秒后自动淡出，不再长期遮挡画面；轻点屏幕可随时重新唤出
     lockUiTimerRef.current = setTimeout(() => setLockUiVisible(false), 1800);
-    toast('已锁定画面，轻点屏幕显示解锁按钮', 'info', 1800);
-  }, [toast]);
+  }, []);
 
   const unlockScreen = useCallback(() => {
     clearTimeout(lockUiTimerRef.current);

@@ -6,7 +6,7 @@ import '../src/styles/index.css';
 import './mobile.css';
 import { exitFullscreen, isFullscreen } from '../src/fullscreen';
 
-const APP_VERSION = '1.2.35';
+const APP_VERSION = '1.2.36';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 输入法弹出时隐藏底部导航，避免底栏被 WebView 的 adjustResize 顶到键盘上方

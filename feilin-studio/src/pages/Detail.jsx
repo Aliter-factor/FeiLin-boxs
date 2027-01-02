@@ -9,6 +9,7 @@ import { bucketOfTypeName, cls, formatTime, normalizeTitle, plainText, scoreOf }
 import { EmptyState, ErrorState, Poster, Spinner } from '../components/ui';
 import { listOfflineItems } from '../offline';
 import { cancelAllDownloadTasks, enqueueEpisodeDownloads, useDownloads } from '../downloads';
+import { invalidateMergedDetail, loadMergedDetail, storeSourceGroup } from '../multisource';
 
 function watchHref({ siteKey, vodId, name, pic, lineIndex, epIndex }) {
   const q = new URLSearchParams({ line: String(lineIndex), ep: String(epIndex), name: name || '', pic: pic || '' });
@@ -63,8 +64,9 @@ export default function Detail() {
     setError('');
     setDetail(null);
     try {
-      const d = await api.detail.get(siteKey, vodId);
+      const d = await loadMergedDetail(siteKey, vodId);
       setDetail(d);
+      if (Array.isArray(d.sources) && d.sources.length > 1) setAlts(d.sources);
       const lines = d.lines || [];
       // pick line from saved history if present
       let li = 0;
@@ -283,13 +285,16 @@ export default function Detail() {
         }
       }
       setAlts(found);
-      try {
-        sessionStorage.setItem(
-          `feilin:alts:${siteKey}::${vodId}`,
-          JSON.stringify({ name: detail.vod_name, sources: found.map((f) => ({ siteKey: f.siteKey, siteName: f.siteName, vodId: f.vodId, remarks: f.remarks })) })
-        );
-      } catch {
-        /* ignore */
+      if (found.length > 1) {
+        // 写到每个片源键下，随后切到任意片源都能直接合并全部线路
+        storeSourceGroup(found, detail.vod_name);
+        invalidateMergedDetail(siteKey, vodId);
+        try {
+          const merged = await loadMergedDetail(siteKey, vodId);
+          if (merged?.lines?.length) setDetail(merged);
+        } catch {
+          /* ignore */
+        }
       }
     } catch (err) {
       setAltsError(errorText(err));
